@@ -112,7 +112,7 @@ pub(super) fn detect() -> Option<Kind> {
     }
     let info = plist::Value::from_file(contents.join("Info.plist")).ok()?;
     let info = info.as_dictionary()?;
-    if info.get("CFBundleIdentifier")?.as_string()? == "com.hghubx.app"
+    if info.get("CFBundleIdentifier")?.as_string()? == "com.pghugx.app"
         && info.get("CFBundleExecutable")?.as_string()? == exe.file_name()?.to_str()?
         && info.get("CFBundleShortVersionString")?.as_string()? == env!("CARGO_PKG_VERSION")
     {

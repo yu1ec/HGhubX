@@ -1751,55 +1751,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hghubx"
-version = "3.9.3"
-dependencies = [
- "aes",
- "base64 0.22.1",
- "cc",
- "dom_query",
- "flate2",
- "getrandom 0.3.4",
- "gtk",
- "hyper-util",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "objc2-ui-kit",
- "objc2-web-kit",
- "once_cell",
- "percent-encoding",
- "plist",
- "regex",
- "reqwest",
- "ring",
- "rquickjs",
- "rustls",
- "serde",
- "serde_json",
- "socket2",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-deep-link",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "time",
- "tokio",
- "url",
- "webkit2gtk",
- "webpki-roots",
- "webview2-com",
- "windows",
- "windows-core",
- "windows-sys 0.61.2",
- "winreg",
- "zbus",
-]
-
-[[package]]
 name = "html5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3000,6 +2951,55 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap 2.14.2",
+]
+
+[[package]]
+name = "pghugx"
+version = "3.9.3+pg.1"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cc",
+ "dom_query",
+ "flate2",
+ "getrandom 0.3.4",
+ "gtk",
+ "hyper-util",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-ui-kit",
+ "objc2-web-kit",
+ "once_cell",
+ "percent-encoding",
+ "plist",
+ "regex",
+ "reqwest",
+ "ring",
+ "rquickjs",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "time",
+ "tokio",
+ "url",
+ "webkit2gtk",
+ "webpki-roots",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winreg",
+ "zbus",
 ]
 
 [[package]]

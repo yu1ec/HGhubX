@@ -3,25 +3,25 @@
   "identifier": "com.hghubx.source",
   "subtitle": "HGhubX iOS 官方更新源",
   "description": "HGhubX 官方 iOS 侧载更新源，适用于 AltStore 与 SideStore。",
-  "iconURL": "https://raw.githubusercontent.com/zxsos/HGhubX/main/src-tauri/icons/128x128@2x.png",
-  "website": "https://github.com/zxsos/HGhubX",
+  "iconURL": "https://raw.githubusercontent.com/yu1ec/HGhubX/pghugx/src-tauri/icons/128x128@2x.png",
+  "website": "https://github.com/yu1ec/HGhubX",
   "tintColor": "06465b",
   "apps": [
     {
       "name": "HGhubX",
-      "bundleIdentifier": "com.hghubx.app",
+      "bundleIdentifier": "com.pghugx.app",
       "developerName": "HGhubX",
       "subtitle": "视频客户端",
       "localizedDescription": "HGhubX 视频客户端。以视频源插件提供内容，支持本地收藏与观看记录。",
-      "iconURL": "https://raw.githubusercontent.com/zxsos/HGhubX/main/src-tauri/icons/128x128@2x.png",
+      "iconURL": "https://raw.githubusercontent.com/yu1ec/HGhubX/pghugx/src-tauri/icons/128x128@2x.png",
       "tintColor": "06465b",
       "screenshotURLs": [],
       "versions": [
         {
-          "version": "3.9.3",
+          "version": "3.9.3+pg.1",
           "date": "2026-12-23",
           "size": 8208212,
-          "downloadURL": "https://github.com/zxsos/HGhubX/releases/download/v3.9.3/HGhubX_3.9.3_ios.ipa",
+          "downloadURL": "https://github.com/yu1ec/HGhubX/releases/download/v3.9.3+pg.1/HGhubX_3.9.3+pg.1_ios.ipa",
           "localizedDescription": "支持在选集面板换季、手动关联续作和显示分集标题，修复 iOS 深色模式下状态栏与选中源名称看不清的问题。",
           "minOSVersion": "15.0"
         },

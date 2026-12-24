@@ -216,7 +216,7 @@ export default function TvLanInterconnect({
     enabled: true,
     edition: "tv",
     deviceKind: "tv",
-    defaultDeviceName: "HGhubX TV",
+    defaultDeviceName: "PGhugX TV",
     getLocalSnapshot: tv.buildLanSyncSnapshot,
     applyIncomingSync: async (payload, meta) => {
       const summary = await tvRef.current.applyIncomingLanSync(payload, meta);
@@ -389,7 +389,7 @@ export default function TvLanInterconnect({
     },
   });
 
-  const deviceName = lan.sessionInfo?.deviceName || lan.config?.deviceName || "HGhubX TV";
+  const deviceName = lan.sessionInfo?.deviceName || lan.config?.deviceName || "PGhugX TV";
   const allowBackground = lan.config?.allowBackground ?? tv.lanBackgroundEnabled;
   const qrUrl = lan.sessionInfo?.qrUrl || "";
   const pairCode = lan.sessionInfo?.pairCode || "";

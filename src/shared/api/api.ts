@@ -1,7 +1,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { tracePlayback } from "../diagnostics/playbackDiagnostics";
 import type {
-  AccountHistoryPage, AccountIdentity, AccountSnapshot, CommentPage, DanmakuAnimeOption, DanmakuEpisodeOption, DanmakuFetchResult, DanmakuMatchResult, DanmakuServerTestResult, Detail, HotSearchVideo, HotTagItem, Paged, PlayInfo, Post, PostCategory, RankItem, SourceCategory, SourcePlaybackCapabilities, TagGroup, TopicCard, TopicDetail, User, UserDirectory, UserProfile, VideoCard,
+  AccountHistoryPage, AccountIdentity, AccountSnapshot, CommentPage, DanmakuAnimeOption, DanmakuEpisodeOption, DanmakuFetchResult, DanmakuMatchResult, DanmakuServerTestResult, Detail, DownloadMergeDir, DownloadProgress, DownloadTaskRecord, EpisodeDownload, HotSearchVideo, HotTagItem, MergedFile, Paged, PlayInfo, Post, PostCategory, RankItem, SourceCategory, SourcePlaybackCapabilities, TagGroup, TopicCard, TopicDetail, User, UserDirectory, UserProfile, VideoCard, VideoDownloads,
 } from "./types";
 import type {
   LanConnectResult,
@@ -666,6 +666,25 @@ export const api = {
   downloadAndroidUpdate: (expectedTag: string, onProgress: Channel<{ phase: string; percent: number | null }>) =>
     invoke<{ ok: boolean }>("download_android_update", { expectedTag, onProgress }),
   cancelAndroidUpdate: () => invoke<void>("cancel_android_update"),
+  downloadFfmpeg: () => invoke<string | null>("download_ffmpeg"),
+  downloadList: () => invoke<VideoDownloads[]>("download_list"),
+  downloadEpisodes: (videoId: number, title: string, eps: number[], qualityId: string | null, resume: boolean, onProgress: Channel<DownloadProgress>) =>
+    invoke<EpisodeDownload[]>("download_episodes", { videoId, title, eps, qualityId, resume, onProgress }),
+  downloadTasks: () => invoke<DownloadTaskRecord[]>("download_tasks"),
+  downloadSaveTask: (task: DownloadTaskRecord) => invoke<void>("download_save_task", { task }),
+  downloadRemoveTask: (id: string, dropPartials: boolean) => invoke<void>("download_remove_task", { id, dropPartials }),
+  downloadMerge: (videoId: number, title: string, eps: number[], onProgress: Channel<DownloadProgress>) =>
+    invoke<MergedFile>("download_merge", { videoId, title, eps, onProgress }),
+  downloadAppend: (videoId: number, title: string, newEps: number[], onProgress: Channel<DownloadProgress>) =>
+    invoke<MergedFile>("download_append", { videoId, title, newEps, onProgress }),
+  downloadMark: (videoId: number, ep: number, downloaded: boolean) =>
+    invoke<void>("download_mark", { videoId, ep, downloaded }),
+  downloadDelete: (videoId: number, ep: number | null) =>
+    invoke<void>("download_delete", { videoId, ep }),
+  downloadReveal: (path: string) => invoke<void>("download_reveal", { path }),
+  downloadMergeDir: () => invoke<DownloadMergeDir>("download_merge_dir"),
+  downloadSetMergeDir: (dir: string | null) => invoke<DownloadMergeDir>("download_set_merge_dir", { dir }),
+  downloadPickMergeDir: () => invoke<string | null>("download_pick_merge_dir"),
   desktopUpdateCapability: () => invoke<DesktopUpdateCapability | null>("desktop_update_capability"),
   reserveDesktopUpdate: () => invoke<{ attemptId: number }>("reserve_desktop_update"),
   installDesktopUpdate: (expectedTag: string, attemptId: number, onProgress: Channel<DesktopUpdateProgress>) =>

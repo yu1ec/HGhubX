@@ -25,17 +25,20 @@ const root = process.cwd();
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 function expectedVersionCode(version, label) {
-  const parsed = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version ?? "");
+  const parsed = /^(\d+)\.(\d+)\.(\d+)(?:\+pg\.(\d+))?$/.exec(version ?? "");
   if (!parsed) {
     console.error(`release-check: invalid ${label} version format "${version}".`);
     process.exit(1);
   }
-  const [, major, minor, patch] = parsed.map(Number);
-  if (minor > 999 || patch > 999) {
-    console.error(`release-check: ${label} minor/patch exceeds 999 ("${version}").`);
+  const major = Number(parsed[1]);
+  const minor = Number(parsed[2]);
+  const patch = Number(parsed[3]);
+  const revision = parsed[4] == null ? 0 : Number(parsed[4]);
+  if (major > 99 || minor > 999 || patch > 999 || revision > 99) {
+    console.error(`release-check: ${label} version exceeds code limits ("${version}").`);
     process.exit(1);
   }
-  return major * 1_000_000 + minor * 1_000 + patch;
+  return (major * 1_000_000 + minor * 1_000 + patch) * 100 + revision;
 }
 
 if (target === "all" || target === "standard") {
@@ -44,14 +47,14 @@ if (target === "all" || target === "standard") {
   const cargo = read("src-tauri/Cargo.toml");
   const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1] ?? "";
   const lock = read("src-tauri/Cargo.lock");
-  const hghubxBlock = lock.split("[[package]]").find((block) => /^\s*name\s*=\s*"hghubx"\s*$/m.test(block));
-  const lockVersion = /^\s*version\s*=\s*"([^"]+)"/m.exec(hghubxBlock ?? "")?.[1] ?? "";
+  const pghugxBlock = lock.split("[[package]]").find((block) => /^\s*name\s*=\s*"pghugx"\s*$/m.test(block));
+  const lockVersion = /^\s*version\s*=\s*"([^"]+)"/m.exec(pghugxBlock ?? "")?.[1] ?? "";
 
   const versions = {
     "package.json": pkg.version,
     "src-tauri/tauri.conf.json": tauri.version,
     "src-tauri/Cargo.toml": cargoVersion,
-    "src-tauri/Cargo.lock (hghubx)": lockVersion,
+    "src-tauri/Cargo.lock (pghugx)": lockVersion,
   };
   for (const [file, version] of Object.entries(versions)) console.log(`${file}: ${version || "<missing>"}`);
 

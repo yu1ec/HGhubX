@@ -145,8 +145,21 @@ if (!existsSync(verifyThemePath) || readFileSync(verifyThemePath, "utf8") !== ve
   writeFileSync(verifyThemePath, verifyThemeXml);
 }
 
-const appActivityPath = join(root, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", "hghubx", "app", "MainActivity.kt");
-const standardAndroid = existsSync(appActivityPath);
+function findStandardAndroidActivity() {
+  for (const pkg of ["pghugx", "hghubx"]) {
+    const path = join(root, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", pkg, "app", "MainActivity.kt");
+    if (existsSync(path)) return { path, androidPackage: `com.${pkg}.app` };
+  }
+  return null;
+}
+const foundStandardActivity = findStandardAndroidActivity();
+const appActivityPath = foundStandardActivity?.path
+  ?? join(root, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", "hghubx", "app", "MainActivity.kt");
+const androidPackage = foundStandardActivity?.androidPackage ?? "com.hghubx.app";
+const standardAndroid = Boolean(foundStandardActivity);
+function withAndroidPackage(text) {
+  return androidPackage === "com.hghubx.app" ? text : text.replaceAll("com.hghubx.app", androidPackage);
+}
 
 // Also register hghubx://import deep-link, CAMERA and VIBRATE as before.
 const manifestPath = join(root, "src-tauri", "gen", "android", "app", "src", "main", "AndroidManifest.xml");
@@ -222,10 +235,13 @@ if (existsSync(manifestPath)) {
     }
 
     // Use a separate provider rather than granting the existing log provider more paths.
+    // The generated package may be com.pghugx.app; the class lives in MainActivity.kt
+    // under that package, so the manifest name must follow androidPackage.
     const authority = "${applicationId}.hghubx_updates";
+    const updateProviderClass = androidPackage + ".HgUpdateFileProvider";
     const updateProvider = [
       '<provider',
-      '    android:name="com.hghubx.app.HgUpdateFileProvider"',
+      '    android:name="' + updateProviderClass + '"',
       '    android:authorities="' + authority + '"',
       '    android:exported="false"',
       '    android:grantUriPermissions="true">',
@@ -233,9 +249,9 @@ if (existsSync(manifestPath)) {
       '        android:resource="@xml/hghubx_android_update_paths" />',
       '</provider>',
     ];
-    const existing = matches(updatedManifest, /<provider\b[^>]*\sandroid:name\s*=\s*["']com\.hghubx\.app\.HgUpdateFileProvider["'][^>]*>[\s\S]*?<\/provider\s*>/g);
+    const existing = matches(updatedManifest, /<provider\b[^>]*\sandroid:name\s*=\s*["']com\.(?:hghubx|pghugx)\.app\.HgUpdateFileProvider["'][^>]*>[\s\S]*?<\/provider\s*>/g);
     if (existing.length === 0) {
-      if (matches(updatedManifest, /<provider\b[^>]*(?:com\.hghubx\.app\.HgUpdateFileProvider|\.hghubx_updates)/g).length) {
+      if (matches(updatedManifest, /<provider\b[^>]*(?:com\.(?:hghubx|pghugx)\.app\.HgUpdateFileProvider|\.hghubx_updates)/g).length) {
         fail(manifestPath, "Android 更新文件 Provider 声明不完整");
       }
       const closing = matches(updatedManifest, /<\/application\s*>/g);
@@ -243,9 +259,20 @@ if (existsSync(manifestPath)) {
       const at = closing[0].index;
       updatedManifest = updatedManifest.slice(0, at) + "    " +
         updateProvider.join("\n        ") + "\n    " + updatedManifest.slice(at);
-    } else if (existing.length !== 1 ||
-        existing[0][0].replace(/\s+/g, " ") !== updateProvider.join(" ").replace(/\s+/g, " ")) {
+    } else if (existing.length !== 1) {
       fail(manifestPath, "Android 更新文件 Provider 与预期范围不一致");
+    } else if (existing[0][0].replace(/\s+/g, " ") !== updateProvider.join(" ").replace(/\s+/g, " ")) {
+      const staleName = existing[0][0].match(/android:name\s*=\s*["']([^"']+)["']/);
+      const expectedRest = updateProvider.join(" ").replace(/\s+/g, " ")
+        .replace('android:name="' + updateProviderClass + '"', "");
+      const actualRest = existing[0][0].replace(/\s+/g, " ")
+        .replace(/android:name="[^"]+"/, "");
+      if (!staleName || actualRest !== expectedRest) {
+        fail(manifestPath, "Android 更新文件 Provider 与预期范围不一致");
+      }
+      updatedManifest = updatedManifest.slice(0, existing[0].index) +
+        updateProvider.join("\n        ") +
+        updatedManifest.slice(existing[0].index + existing[0][0].length);
     }
 
     const updatePathsDir = join(res, "xml");
@@ -264,6 +291,7 @@ if (existsSync(manifestPath)) {
     for (const perm of [
       "android.permission.FOREGROUND_SERVICE",
       "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
       "android.permission.POST_NOTIFICATIONS",
     ]) {
       const escaped = perm.replace(/\./g, "\\.");
@@ -301,6 +329,27 @@ if (existsSync(manifestPath)) {
     } else if (existingService.length !== 1 ||
         existingService[0][0].replace(/\s+/g, " ") !== mediaService.join(" ").replace(/\s+/g, " ")) {
       fail(manifestPath, "Android 媒体播放服务声明与预期范围不一致");
+    }
+
+    const downloadService = [
+      '<service',
+      '    android:name=".DownloadKeepAliveService"',
+      '    android:exported="false"',
+      '    android:foregroundServiceType="dataSync" />',
+    ];
+    const existingDownloadService = matches(
+      updatedManifest,
+      /<service\b[^>]*\sandroid:name\s*=\s*["'](?:\.|com\.(?:hghubx|pghugx)\.app\.)DownloadKeepAliveService["'][^>]*\/?>/g,
+    );
+    if (existingDownloadService.length === 0) {
+      const closing = matches(updatedManifest, /<\/application\s*>/g);
+      if (closing.length !== 1) fail(manifestPath, "无法定位 Android 应用结束标签");
+      const at = closing[0].index;
+      updatedManifest = updatedManifest.slice(0, at) + "    " +
+        downloadService.join("\n        ") + "\n    " + updatedManifest.slice(at);
+    } else if (existingDownloadService.length !== 1 ||
+        existingDownloadService[0][0].replace(/\s+/g, " ") !== downloadService.join(" ").replace(/\s+/g, " ")) {
+      fail(manifestPath, "Android 下载保活服务声明与预期范围不一致");
     }
 
     // Remove legacy standalone SourceBrowserActivity declaration if present from an older build.
@@ -642,6 +691,7 @@ class MainActivity : TauriActivity() {
   private var portraitWaiter: OrientationEventListener? = null
   private var portraitTimeoutRunnable: Runnable? = null
   @Volatile private var backgroundPlayActive = false
+  @Volatile private var downloadKeepAlive = false
   @Volatile private var inNativePip = false
   private var pipNotifiedActive = false
   private var pipExitedAwaitingResume = false
@@ -766,7 +816,7 @@ class MainActivity : TauriActivity() {
         wv.evaluateJavascript(script) {
           if (!active && !inNativePip) {
             webViewKeptResumedForPip = false
-            if (dismissed && !backgroundPlayActive && !isFinishing && !isDestroyed &&
+            if (dismissed && !backgroundPlayActive && !downloadKeepAlive && !isFinishing && !isDestroyed &&
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
               suspendMainWebView(wv, pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             }
@@ -775,7 +825,7 @@ class MainActivity : TauriActivity() {
       } catch (_: Throwable) {
         if (!active && !inNativePip) {
           webViewKeptResumedForPip = false
-          if (dismissed && !backgroundPlayActive && !isFinishing && !isDestroyed &&
+          if (dismissed && !backgroundPlayActive && !downloadKeepAlive && !isFinishing && !isDestroyed &&
               !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             suspendMainWebView(wv, pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
           }
@@ -1233,7 +1283,7 @@ class MainActivity : TauriActivity() {
         if (isFinishing || isDestroyed) return@runOnUiThread
         ++bgResumeToken
         val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
-        if (!backgroundPlayActive && !inPip && !webViewKeptResumedForPip &&
+        if (!backgroundPlayActive && !downloadKeepAlive && !inPip && !webViewKeptResumedForPip &&
             !webViewKeptResumedForBrowserFetch &&
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
           suspendMainWebView(
@@ -1255,7 +1305,33 @@ class MainActivity : TauriActivity() {
         }
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
           val wv = currentWebView()
-          if (backgroundPlayActive) {
+          if (backgroundPlayActive || downloadKeepAlive) {
+            wakeMainWebView(wv)
+          } else if (!inPip && !webViewKeptResumedForPip && !webViewKeptResumedForBrowserFetch) {
+            suspendMainWebView(
+              wv,
+              pauseTimers = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+            )
+          }
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun setDownloadKeepAlive(active: Boolean, title: String, text: String, channel: String) {
+      downloadKeepAlive = active
+      if (active) {
+        requestNotificationPermission()
+        DownloadKeepAliveService.start(applicationContext, title, text, channel)
+      } else {
+        DownloadKeepAliveService.stop(applicationContext)
+      }
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          val wv = currentWebView()
+          val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
+          if (downloadKeepAlive || backgroundPlayActive) {
             wakeMainWebView(wv)
           } else if (!inPip && !webViewKeptResumedForPip && !webViewKeptResumedForBrowserFetch) {
             suspendMainWebView(
@@ -1707,7 +1783,7 @@ class MainActivity : TauriActivity() {
     val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
     val keepForAutoPip = !inPip && ::pipHelper.isInitialized && pipHelper.shouldAutoEnterPip()
     val keepForBrowserFetch = ::browserFetchClient.isInitialized && browserFetchClient.isInteractiveVisible()
-    if ((inPip || keepForAutoPip || backgroundPlayActive || keepForBrowserFetch) && !isFinishing && !isDestroyed) {
+    if ((inPip || keepForAutoPip || backgroundPlayActive || downloadKeepAlive || keepForBrowserFetch) && !isFinishing && !isDestroyed) {
       if (inPip || keepForAutoPip) webViewKeptResumedForPip = true
       if (keepForBrowserFetch) webViewKeptResumedForBrowserFetch = true
       wakeMainWebView(currentWebView())
@@ -1749,7 +1825,7 @@ class MainActivity : TauriActivity() {
     } else if (webViewKeptResumedForPip) {
       webViewKeptResumedForPip = false
     }
-    if (!awaitingPipDismiss && !backgroundPlayActive && !inNativePip && !webViewKeptResumedForPip &&
+    if (!awaitingPipDismiss && !backgroundPlayActive && !downloadKeepAlive && !inNativePip && !webViewKeptResumedForPip &&
         !isFinishing && !isDestroyed) {
       suspendMainWebView(currentWebView(), pauseTimers = true)
     }
@@ -1757,6 +1833,8 @@ class MainActivity : TauriActivity() {
     if (backgroundPlayActive && !inNativePip && !isFinishing && !isDestroyed) {
       wakeMainWebView(currentWebView())
       scheduleBackgroundResume()
+    } else if (downloadKeepAlive && !inNativePip && !isFinishing && !isDestroyed) {
+      wakeMainWebView(currentWebView())
     }
   }
 
@@ -1791,6 +1869,7 @@ class MainActivity : TauriActivity() {
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
     backgroundPlayActive = false
+    downloadKeepAlive = false
     inNativePip = false
     pipNotifiedActive = false
     pipExitedAwaitingResume = false
@@ -1806,6 +1885,7 @@ class MainActivity : TauriActivity() {
     MediaPlaybackService.clearActionDispatcher(mediaDispatcherToken)
     if (!isChangingConfigurations) {
       MediaPlaybackService.clear(applicationContext)
+      DownloadKeepAliveService.stop(applicationContext)
     }
     super.onDestroy()
   }
@@ -1868,7 +1948,7 @@ class MainActivity : TauriActivity() {
       allowInteractive = true,
       onInteractiveHidden = {
         webViewKeptResumedForBrowserFetch = false
-        if (!isFinishing && !isDestroyed && !backgroundPlayActive && !inNativePip &&
+        if (!isFinishing && !isDestroyed && !backgroundPlayActive && !downloadKeepAlive && !inNativePip &&
             !webViewKeptResumedForPip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
           suspendMainWebView(
             currentWebView(),
@@ -1921,59 +2001,27 @@ class MainActivity : TauriActivity() {
   const normalize = (text) => text.trim().replace(/\s+/g, " ");
   const currentActivity = readFileSync(appActivityPath, "utf8");
   const normalized = normalize(currentActivity);
-  const sourceFileHelper = join(root, "src-tauri", "android", "SourceFileImports.kt");
-  const generatedHelper = join(dirname(appActivityPath), "SourceFileImports.kt");
-  if (!existsSync(sourceFileHelper)) fail(sourceFileHelper, "缺少 Android 视频源文件接收器");
-  if (!existsSync(generatedHelper) ||
-      readFileSync(generatedHelper, "utf8") !== readFileSync(sourceFileHelper, "utf8")) {
-    copyFileSync(sourceFileHelper, generatedHelper);
-  }
-  const sourceImportProxyHelper = join(root, "src-tauri", "android", "SourceImportProxyActivity.kt");
-  const generatedImportProxy = join(dirname(appActivityPath), "SourceImportProxyActivity.kt");
-  if (!existsSync(sourceImportProxyHelper)) fail(sourceImportProxyHelper, "缺少 Android 外部导入中转 Activity");
-  if (!existsSync(generatedImportProxy) ||
-      readFileSync(generatedImportProxy, "utf8") !== readFileSync(sourceImportProxyHelper, "utf8")) {
-    copyFileSync(sourceImportProxyHelper, generatedImportProxy);
-  }
-  const dynamicColorHelper = join(root, "src-tauri", "android", "DynamicColorBridge.kt");
-  const generatedDynamicColor = join(dirname(appActivityPath), "DynamicColorBridge.kt");
-  if (!existsSync(dynamicColorHelper)) fail(dynamicColorHelper, "缺少 Android 动态取色桥接");
-  if (!existsSync(generatedDynamicColor) ||
-      readFileSync(generatedDynamicColor, "utf8") !== readFileSync(dynamicColorHelper, "utf8")) {
-    copyFileSync(dynamicColorHelper, generatedDynamicColor);
-  }
-  const mediaServiceHelper = join(root, "src-tauri", "android", "MediaPlaybackService.kt");
-  const generatedMediaService = join(dirname(appActivityPath), "MediaPlaybackService.kt");
-  if (!existsSync(mediaServiceHelper)) fail(mediaServiceHelper, "缺少 Android 媒体播放前台服务");
-  if (!existsSync(generatedMediaService) ||
-      readFileSync(generatedMediaService, "utf8") !== readFileSync(mediaServiceHelper, "utf8")) {
-    copyFileSync(mediaServiceHelper, generatedMediaService);
-  }
-  const pipHelperSource = join(root, "src-tauri", "android", "PictureInPictureHelper.kt");
-  const generatedPipHelper = join(dirname(appActivityPath), "PictureInPictureHelper.kt");
-  if (!existsSync(pipHelperSource)) fail(pipHelperSource, "缺少 Android 画中画辅助模块");
-  if (!existsSync(generatedPipHelper) ||
-      readFileSync(generatedPipHelper, "utf8") !== readFileSync(pipHelperSource, "utf8")) {
-    copyFileSync(pipHelperSource, generatedPipHelper);
-  }
+  const syncAndroidHelper = (fileName, missingMessage) => {
+    const source = join(root, "src-tauri", "android", fileName);
+    const generated = join(dirname(appActivityPath), fileName);
+    if (!existsSync(source)) fail(source, missingMessage);
+    const body = withAndroidPackage(readFileSync(source, "utf8"));
+    if (!existsSync(generated) || readFileSync(generated, "utf8") !== body) {
+      writeFileSync(generated, body);
+    }
+  };
+  syncAndroidHelper("SourceFileImports.kt", "缺少 Android 视频源文件接收器");
+  syncAndroidHelper("SourceImportProxyActivity.kt", "缺少 Android 外部导入中转 Activity");
+  syncAndroidHelper("DynamicColorBridge.kt", "缺少 Android 动态取色桥接");
+  syncAndroidHelper("MediaPlaybackService.kt", "缺少 Android 媒体播放前台服务");
+  syncAndroidHelper("DownloadKeepAliveService.kt", "缺少 Android 下载保活前台服务");
+  syncAndroidHelper("PictureInPictureHelper.kt", "缺少 Android 画中画辅助模块");
   const generatedSourceBrowser = join(dirname(appActivityPath), "SourceBrowserActivity.kt");
   if (existsSync(generatedSourceBrowser)) {
     unlinkSync(generatedSourceBrowser);
   }
-  const sourceBrowserFetchHelper = join(root, "src-tauri", "android", "SourceBrowserFetchBridge.kt");
-  const generatedSourceBrowserFetch = join(dirname(appActivityPath), "SourceBrowserFetchBridge.kt");
-  if (!existsSync(sourceBrowserFetchHelper)) fail(sourceBrowserFetchHelper, "缺少 Android 独立源站取页桥接模块");
-  if (!existsSync(generatedSourceBrowserFetch) ||
-      readFileSync(generatedSourceBrowserFetch, "utf8") !== readFileSync(sourceBrowserFetchHelper, "utf8")) {
-    copyFileSync(sourceBrowserFetchHelper, generatedSourceBrowserFetch);
-  }
-  const lanNetworkHelper = join(root, "src-tauri", "android", "LanNetworkBridge.kt");
-  const generatedLanNetwork = join(dirname(appActivityPath), "LanNetworkBridge.kt");
-  if (!existsSync(lanNetworkHelper)) fail(lanNetworkHelper, "缺少 Android 局域网网卡桥接模块");
-  if (!existsSync(generatedLanNetwork) ||
-      readFileSync(generatedLanNetwork, "utf8") !== readFileSync(lanNetworkHelper, "utf8")) {
-    copyFileSync(lanNetworkHelper, generatedLanNetwork);
-  }
+  syncAndroidHelper("SourceBrowserFetchBridge.kt", "缺少 Android 独立源站取页桥接模块");
+  syncAndroidHelper("LanNetworkBridge.kt", "缺少 Android 局域网网卡桥接模块");
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
     "9c299f3708da366bd7b17fe181ff77a213ace1a66af1a244ca5122944fd00d7e",
@@ -2014,13 +2062,17 @@ class MainActivity : TauriActivity() {
     "bf1efa1bb08c4b8496e364b781140cb921facb43f055ea49535e22732395f5cc",
     "b0862fc2b4d07302df59f560c7b56d725b91bb2bc02446b07074b923e9cf9c04",
     "12c366b9e3b50178b430597fa00f505644d697131eaf1d7fe55bfae1c6082962",
+    "eee4c40c2c0482cac1b721fa81171f3bf422dcc2b24e224edec979c18452f477",
+    "494194cf5b1d66d01fe377e4a57698f8c4011a260c0bc7fc1c37af5047502355",
   ]);
-  if (![templateActivity, patchedActivity].some((expected) => normalize(expected) === normalized) &&
+  const expectedTemplate = withAndroidPackage(templateActivity);
+  const expectedPatched = withAndroidPackage(patchedActivity);
+  if (![expectedTemplate, expectedPatched].some((expected) => normalize(expected) === normalized) &&
       !previousPatchedHashes.has(createHash("sha256").update(normalized).digest("hex"))) {
     fail(appActivityPath, "MainActivity 与已知 Tauri 模板不同，请审阅原生改动后更新补丁");
   }
-  if (normalized !== normalize(patchedActivity)) {
-    writeFileSync(appActivityPath, patchedActivity);
+  if (normalized !== normalize(expectedPatched)) {
+    writeFileSync(appActivityPath, expectedPatched);
   }
   console.log("[splash] Android 标准版系统栏、软键盘安全区、返回、深链与更新安装桥接已写入 MainActivity.kt");
 }
@@ -2032,6 +2084,7 @@ const gradlePath = join(androidAppDir, "build.gradle.kts");
 if (existsSync(gradlePath)) {
   const proguardPath = join(androidAppDir, "proguard-hghubx.pro");
   const proguardRules = `-keep class com.hghubx.** { *; }
+-keep class com.pghugx.** { *; }
 -keep class app.tauri.** { *; }
 -keepattributes *Annotation*
 -keepclassmembers class * {
@@ -2098,6 +2151,10 @@ if (existsSync(gradlePath)) {
       gradleNext = gradleNext.slice(0, closeIdx) + androidResourcesBlock + gradleNext.slice(closeIdx);
     }
   }
+  if (gradleNext.includes("// hghubx-size-opt")) {
+    // 已打补丁的工程也要跟上 packaging 变更（externalBin ffmpeg 需解压为真实文件后才能 exec）
+    gradleNext = gradleNext.replaceAll("useLegacyPackaging = false", "useLegacyPackaging = true");
+  }
   if (!gradleNext.includes("// hghubx-size-opt")) {
     if (!/\bisShrinkResources\b/.test(gradleNext)) {
       const relMatch = gradleNext.match(/getByName\("release"\)\s*\{[\s\S]*?isMinifyEnabled\s*=\s*true/);
@@ -2113,6 +2170,7 @@ if (existsSync(gradlePath)) {
       const packagingBlock = `    // hghubx-size-opt
     packaging {
         jniLibs {
+            // extractNativeLibs=true：安装时把 libffmpeg.so 解压到 nativeLibraryDir，供进程 exec
             useLegacyPackaging = true
         }
         resources {
@@ -2545,3 +2603,73 @@ tasks.matching { it.name.startsWith("compile") && it.name.endsWith("Kotlin") }.c
   }
   console.log("[splash] Android 构建体积优化与 Wry 并发/权限/渲染恢复安全补丁已写入 build.gradle.kts");
 }
+
+function copyAndroidCxxRuntime() {
+  const jniRoot = join(root, "src-tauri", "gen", "android", "app", "src", "main", "jniLibs");
+  const abis = [
+    ["arm64-v8a", "aarch64-linux-android"],
+    ["armeabi-v7a", "arm-linux-androideabi"],
+    ["x86_64", "x86_64-linux-android"],
+  ];
+  const ndk = (() => {
+    for (const key of ["ANDROID_NDK_HOME", "NDK_HOME", "ANDROID_NDK_ROOT"]) {
+      const value = process.env[key];
+      if (value && existsSync(value)) return value;
+    }
+    const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+    if (!sdk) return null;
+    const ndkDir = join(sdk, "ndk");
+    if (existsSync(ndkDir)) {
+      const versions = readdirSync(ndkDir).filter((name) => existsSync(join(ndkDir, name, "toolchains"))).sort().reverse();
+      if (versions[0]) return join(ndkDir, versions[0]);
+    }
+    return existsSync(join(sdk, "ndk-bundle")) ? join(sdk, "ndk-bundle") : null;
+  })();
+  const prebuilt = (() => {
+    if (!ndk) return null;
+    const dir = join(ndk, "toolchains/llvm/prebuilt");
+    if (!existsSync(dir)) return null;
+    for (const tag of ["darwin-aarch64", "darwin-arm64", "darwin-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64"]) {
+      const path = join(dir, tag);
+      if (existsSync(join(path, "sysroot"))) return path;
+    }
+    const hit = readdirSync(dir).find((name) => existsSync(join(dir, name, "sysroot")));
+    return hit ? join(dir, hit) : null;
+  })();
+  let copied = 0;
+  for (const [abi, ndkTriple] of abis) {
+    const destDir = join(jniRoot, abi);
+    const dest = join(destDir, "libc++_shared.so");
+    const cached = join(root, "src-tauri", "bin", `libc++_shared-${abi}.so`);
+    const ndkSrc = prebuilt ? join(prebuilt, "sysroot/usr/lib", ndkTriple, "libc++_shared.so") : "";
+    const src = existsSync(cached) ? cached : ndkSrc;
+    if (!src || !existsSync(src)) {
+      throw new Error(`[splash] 缺少 ${abi} 的 libc++_shared.so，Android 内置 ffmpeg 无法执行`);
+    }
+    mkdirSync(destDir, { recursive: true });
+    copyFileSync(src, dest);
+    copied += 1;
+  }
+  console.log(`[splash] 已写入 ${copied} 个 ABI 的 libc++_shared.so，供内置 ffmpeg 动态链接`);
+}
+
+function copyAndroidFfmpegSidecar() {
+  const triples = [
+    ["arm64-v8a", "aarch64-linux-android"],
+    ["armeabi-v7a", "armv7-linux-androideabi"],
+    ["x86_64", "x86_64-linux-android"],
+  ];
+  let copied = 0;
+  for (const [abi, triple] of triples) {
+    const src = join(root, "src-tauri", "bin", `ffmpeg-${triple}`);
+    if (!existsSync(src)) continue;
+    const destDir = join(root, "src-tauri", "gen", "android", "app", "src", "main", "jniLibs", abi);
+    mkdirSync(destDir, { recursive: true });
+    copyFileSync(src, join(destDir, "libffmpeg.so"));
+    copied += 1;
+  }
+  if (copied) console.log(`[splash] 已写入 ${copied} 个 ABI 的 libffmpeg.so`);
+}
+
+copyAndroidCxxRuntime();
+copyAndroidFfmpegSidecar();

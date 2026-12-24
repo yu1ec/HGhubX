@@ -3,21 +3,16 @@
  * 写版本号，并同步算出 Android versionCode。
  *
  * 用法：
- *   node scripts/set-version.mjs 1.2.1+hg.1
- *   node scripts/set-version.mjs --target tv 2.2.4
+ *   node scripts/set-version.mjs 3.9.3+pg.1
+ *   node scripts/set-version.mjs --target tv 3.9.3+pg.1
  *
- * 为什么要这个脚本：
- *   Tauri 自己推导 versionCode 时会忽略 `+hg.1` 这种后缀，于是
- *   1.2.0 和 1.2.0+hg.1 得到同一个 1002000。同一串号装不上升级感，
- *   Windows 的 NSIS 也认为「版本没变」。所以这里按 major.minor.patch
- *   算出明确的值写进 bundle.android.versionCode，CI 和本地都走同一条路。
- *   TV 版作为同仓子项目独立维护版本号与 versionCode（只写 src-tauri/tauri.tv.conf.json），
- *   不改写标准版 package.json / tauri.conf.json / Cargo.toml。
+ * 分叉版本号：`x.y.z+pg.n`。`x.y.z` 跟随所基于的上游版本，`n` 是本仓库修订号。
+ * 以后从 main 同步上游后，先升 `x.y.z`，再把 `n` 重置为 1。
  *
- * 公式与 Tauri 内部一致：major * 1_000_000 + minor * 1_000 + patch
- *   1.2.0  -> 1002000
- *   1.2.1  -> 1002001
- *   1.10.3 -> 1010003
+ * Android versionCode 必须高于官方公式，否则无法覆盖安装：
+ *   (major * 1_000_000 + minor * 1_000 + patch) * 100 + n
+ *   3.9.3+pg.1 -> 300900301
+ * TV 版仍只写 src-tauri/tauri.tv.conf.json。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -43,22 +38,25 @@ if (target !== "standard" && target !== "tv") {
 
 const raw = (positional[0] || "").trim();
 if (!raw) {
-  console.error("用法: node scripts/set-version.mjs [--target standard|tv] <major.minor.patch[+build]>");
+  console.error("用法: node scripts/set-version.mjs [--target standard|tv] <major.minor.patch[+pg.n]>");
   process.exit(1);
 }
 
-const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(raw);
+const m = /^(\d+)\.(\d+)\.(\d+)(?:\+pg\.(\d+))?$/.exec(raw);
 if (!m) {
-  console.error(`版本号格式不对: ${raw}（要 1.2.3 或 1.2.3+hg.1 这种）`);
+  console.error(`版本号格式不对: ${raw}（要 1.2.3 或 1.2.3+pg.1 这种）`);
   process.exit(1);
 }
 
-const [, major, minor, patch] = m.map(Number);
-if (minor > 999 || patch > 999) {
-  console.error("minor / patch 超过 999，versionCode 会撞车，换个号");
+const major = Number(m[1]);
+const minor = Number(m[2]);
+const patch = Number(m[3]);
+const revision = m[4] == null ? 0 : Number(m[4]);
+if (major > 99 || minor > 999 || patch > 999 || revision > 99) {
+  console.error("major 超过 99，或 minor / patch 超过 999，或 pg 修订号超过 99，versionCode 会撞车，换个号");
   process.exit(1);
 }
-const versionCode = major * 1_000_000 + minor * 1_000 + patch;
+const versionCode = (major * 1_000_000 + minor * 1_000 + patch) * 100 + revision;
 
 const root = path.resolve(process.cwd());
 
@@ -92,7 +90,7 @@ update("src-tauri/tauri.conf.json", (j) => {
 
 /* Cargo 侧也要跟着走：`check_update` 里的「当前版本」读的是 CARGO_PKG_VERSION，
    只改 package.json 会出现「关于页 1.2.1、更新检查 1.2.0」的错位。 */
-const CARGO_PKG = "hghubx";
+const CARGO_PKG = "pghugx";
 
 function setCargoToml(rel) {
   const p = path.join(root, rel);

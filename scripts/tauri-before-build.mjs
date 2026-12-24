@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Platform-aware Tauri beforeBuildCommand:
+// - Fetches the bundled ffmpeg sidecar for the current target triple.
 // - Runs `pnpm run build:web` when HGHUBX_SKIP_TYPECHECK=1, else full `pnpm run build`.
 // - Runs only the mobile icon/splash scripts needed for TAURI_ENV_PLATFORM
 //   (Tauri 2 sets `windows`, `darwin`, `linux`, `android`, `androideabi` for armv7, `ios`; `macos` is also accepted).
@@ -16,9 +17,10 @@ const ALL_MOBILE_SCRIPTS = [
   "sync-android-icons.mjs",
   "sync-ios-icons.mjs",
   "patch-android-splash.mjs",
+  "patch-android-download-dir.mjs",
 ];
 const IOS_SCRIPTS = ["generate-ios-icons.mjs", "sync-ios-icons.mjs"];
-const ANDROID_SCRIPTS = ["sync-android-icons.mjs", "patch-android-splash.mjs"];
+const ANDROID_SCRIPTS = ["sync-android-icons.mjs", "patch-android-splash.mjs", "patch-android-download-dir.mjs"];
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -49,6 +51,27 @@ function runPnpm(args) {
 const skipTypecheck = process.env.HGHUBX_SKIP_TYPECHECK === "1";
 const skipIosIcons = process.env.HGHUBX_SKIP_IOS_ICONS === "1";
 const platform = (process.env.TAURI_ENV_PLATFORM ?? "").trim().toLowerCase();
+
+function tauriTargetTriple() {
+  const explicit = (process.env.TAURI_ENV_TARGET_TRIPLE ?? "").trim();
+  if (explicit) return explicit;
+  const archRaw = (process.env.TAURI_ENV_ARCH ?? "").trim().toLowerCase();
+  const arch = archRaw === "arm64" ? "aarch64" : archRaw === "arm" || archRaw === "armv7" ? "armv7" : archRaw;
+  if (platform === "android" || platform === "androideabi") {
+    if (arch === "armv7" || platform === "androideabi") return "armv7-linux-androideabi";
+    if (arch === "x86_64") return "x86_64-linux-android";
+    return "aarch64-linux-android";
+  }
+  if (platform === "ios") return "aarch64-apple-ios";
+  if (platform === "darwin" || platform === "macos") return `${arch === "x86_64" ? "x86_64" : "aarch64"}-apple-darwin`;
+  if (platform === "windows") return "x86_64-pc-windows-msvc";
+  if (platform === "linux") return `${arch === "aarch64" ? "aarch64" : "x86_64"}-unknown-linux-gnu`;
+  return "";
+}
+
+const ffmpegTriple = tauriTargetTriple();
+if (ffmpegTriple) run(process.execPath, [join(root, "scripts", "fetch-ffmpeg.mjs"), ffmpegTriple]);
+else run(process.execPath, [join(root, "scripts", "fetch-ffmpeg.mjs")]);
 
 runPnpm(["run", skipTypecheck ? "build:web" : "build"]);
 

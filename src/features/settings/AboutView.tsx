@@ -14,8 +14,8 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { DialogHeader, Modal } from "../../shared/ui/ui";
 import "./about-view.css";
 
-const REPO_URL = "https://github.com/zxsos/HGhubX";
-const ISSUES_URL = "https://github.com/zxsos/HGhubX/issues";
+const REPO_URL = "https://github.com/yu1ec/HGhubX";
+const ISSUES_URL = "https://github.com/yu1ec/HGhubX/issues";
 const TG_URL = "https://t.me/HGhubX";
 
 function platformName(): string {
@@ -207,7 +207,7 @@ export default function AboutView({
           </span>
           <span className="hg-about-tile-copy">
             <span className="hg-about-tile-label">{tr("update.repository")}</span>
-            <span className="hg-about-tile-sub">zxsos/HGhubX</span>
+            <span className="hg-about-tile-sub">yu1ec/HGhubX</span>
           </span>
         </Button>
 

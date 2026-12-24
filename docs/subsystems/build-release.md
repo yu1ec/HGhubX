@@ -11,7 +11,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 
 - 前端脚本与版本：[`package.json`](../../package.json)（`build` 调用 [`scripts/typecheck.mjs`](../../scripts/typecheck.mjs) 并行检查全部三份 `tsconfig` 后执行 `vite build`，另提供 `build:web` 仅执行 `vite build`）、[`vite.config.ts`](../../vite.config.ts)、
   [`tsconfig.json`](../../tsconfig.json)、[`tsconfig.node.json`](../../tsconfig.node.json)、
-  [`tsconfig.tests.json`](../../tsconfig.tests.json)、[`scripts/tauri-before-build.mjs`](../../scripts/tauri-before-build.mjs)（按 `HGHUBX_SKIP_TYPECHECK`、`HGHUBX_SKIP_IOS_ICONS` 与 `TAURI_ENV_PLATFORM` 调度前端构建与移动端图标/启动屏脚本）。
+  [`tsconfig.tests.json`](../../tsconfig.tests.json)、[`scripts/tauri-before-build.mjs`](../../scripts/tauri-before-build.mjs)（按目标 triple 拉取内置 ffmpeg，再按 `HGHUBX_SKIP_TYPECHECK`、`HGHUBX_SKIP_IOS_ICONS` 与 `TAURI_ENV_PLATFORM` 调度前端构建与移动端图标/启动屏脚本）。
 - Tauri 配置：[`src-tauri/tauri.conf.json`](../../src-tauri/tauri.conf.json) 的
   `beforeBuildCommand`（`node scripts/tauri-before-build.mjs`）、`bundle`、`bundle.android.versionCode`；
   [`tauri.windows.conf.json`](../../src-tauri/tauri.windows.conf.json)（Windows 文件关联、自托管 [`installer.nsi`](../../src-tauri/nsis/installer.nsi) 模板、NSIS 安装/卸载双端品牌图标与 2× HiDPI 侧栏/顶栏图、三语 `customLanguageFiles` 与 [`updater-guard.nsh`](../../src-tauri/nsis/updater-guard.nsh) 钩子）、
@@ -21,7 +21,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
   [`Info.ios.plist`](../../src-tauri/Info.ios.plist)（`127.0.0.1` HTTP 例外与 `NSAllowsLocalNetworking`、相机与本地网络权限描述、`hghubx://` 深链）、
   [`tauri.tv.conf.json`](../../src-tauri/tauri.tv.conf.json)。
 - Rust 版本与构建配置：[`src-tauri/Cargo.toml`](../../src-tauri/Cargo.toml) 的 `[package].version`、
-  `custom-protocol` feature、`[profile.release]`（全局维持 `lto = true`、`codegen-units = 1`、`opt-level = "z"`、`panic = "abort"`、`strip = true` 以控制正式安装包体积，仅对 8 个无条件引入的纯 CPU 计算热点依赖 `rquickjs-sys`、`dom_query`、`html5ever`、`serde_json`、`flate2`、`miniz_oxide`、`aes`、`ring` 配置 `[profile.release.package.<crate>] opt-level = 3`）、`reqwest` 精简为 `gzip`（移除 `brotli`/`charset`）及复用 `ring::digest::SHA256`（移除运行期 `sha2`）；[`src-tauri/Cargo.lock`](../../src-tauri/Cargo.lock) 的 `hghubx` 包。
+  `custom-protocol` feature、`[profile.release]`（全局维持 `lto = true`、`codegen-units = 1`、`opt-level = "z"`、`panic = "abort"`、`strip = true` 以控制正式安装包体积，仅对 8 个无条件引入的纯 CPU 计算热点依赖 `rquickjs-sys`、`dom_query`、`html5ever`、`serde_json`、`flate2`、`miniz_oxide`、`aes`、`ring` 配置 `[profile.release.package.<crate>] opt-level = 3`）、`reqwest` 精简为 `gzip`（移除 `brotli`/`charset`）及复用 `ring::digest::SHA256`（移除运行期 `sha2`）；[`src-tauri/Cargo.lock`](../../src-tauri/Cargo.lock) 的 `pghugx` 包。
 - CI 与 CD 拆分工作流（+ 公共 Composite Actions）：
   - 公共环境动作：`.github/actions/setup-node-pnpm`、`.github/actions/install-webkitgtk`（支持 `cache-key`、可选回退 `restore-keys` 与 `cache-read-only`）、`.github/actions/setup-ffmpeg-chrome`、`.github/actions/setup-android-sdk`（内置 Gradle 缓存 `cache-gradle`/`gradle-cache-key`/`gradle-restore-keys`/`cache-read-only`，缓存 `~/.gradle/caches` 与 `~/.gradle/wrapper`，并按已安装组件检查跳过多余的 `sdkmanager --install`）、`.github/actions/setup-ios-project`，供 `ci.yml`、`release.yml`、`tv.yml`、`tv-release.yml` 4 个工作流统一复用。
   - 标准版 CI：[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)（名称 `CI`），负责标准版日常校验（`changes`、`frontend`、`rust`、`smoke`、`playback` 矩阵）以及每周定时/手动 `mode=audit` 的依赖安全审计（`audit` job，运行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`，不阻塞日常 PR）；除 `i18n/**` 外，纯文档修改（`docs/**`、根目录 `*.md`、`.github/pull_request_template.md`）经 `paths-ignore` 不触发 CI；纯语言包变更（`i18n/**`，可伴随文档修改，由 `changes` 输出 `non_app_only`）仅运行 `frontend`（含 `check-i18n`、`check-i18n-packs`、文档链接、纯壳与预算检查），跳过 `rust`/`smoke`/`playback`。
@@ -68,7 +68,8 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
    `pnpm android:tv:build` 会在执行前后自动覆盖并清理 `.gitignore` 中的临时 `src-tauri/tauri.android.conf.json`。
 2. Tauri 构建的 `beforeBuildCommand` 为 `node scripts/tauri-before-build.mjs`：
    - 前端构建：设置 `HGHUBX_SKIP_TYPECHECK=1` 时调用 `pnpm run build:web`，否则调用完整 `pnpm run build`（确保本地 `pnpm tauri build` 始终执行类型检查）。
-   - 移动端资源钩子：按 `TAURI_ENV_PLATFORM` 分流——`windows`、`macos`/`darwin`、`linux` 桌面平台跳过全部移动端图标与启动屏脚本；`android` 仅执行 `sync-android-icons.mjs` 与 `patch-android-splash.mjs`（同时写入 `proguard-hghubx.pro` keep 规则、`build.gradle.kts` 的 `localeFilters`、`isShrinkResources = true`、`useLegacyPackaging = true`、`META-INF` 排除，以及在 `compile*Kotlin` 之前运行的 `patchWryWebViewClient`、`patchWryPermissions` 与 `patchWryRenderProcessGone` 任务以修补 `wry` 生成的 `RustWebViewClient.kt` 多线程拦截安全、WebView 渲染进程崩溃/OOM 恢复（配合 `WryActivity.kt` `isChangingConfigurations()` 保留 Rust 侧窗口属性重建 `RustWebView`）与 `WryActivity.kt`/`RustWebChromeClient.kt` 并发权限安全）；`ios` 仅执行 `generate-ios-icons.mjs` 与 `sync-ios-icons.mjs`（设置 `HGHUBX_SKIP_IOS_ICONS=1` 时跳过；iOS 启动屏补丁由 `scripts/build-ios-unsigned.sh` 执行）；未设置或未知平台值时回退运行全部 4 个脚本以保持向后兼容（设置 `HGHUBX_SKIP_IOS_ICONS=1` 时跳过 iOS 图标脚本）。
+   - 内置 ffmpeg：按 `TAURI_ENV_TARGET_TRIPLE` / `TAURI_ENV_PLATFORM`+`TAURI_ENV_ARCH` 调用 [`scripts/fetch-ffmpeg.mjs`](../../scripts/fetch-ffmpeg.mjs)，写入 `src-tauri/bin/ffmpeg-<triple>` 供 `externalBin` 打包；Android 同时从 NDK 复制 `libc++_shared-<abi>.so`，再由 `patch-android-splash.mjs` 写入 `jniLibs/<abi>/libc++_shared.so`。macOS / HarmonyOS job 清空了 `beforeBuildCommand`，分别在对应构建步骤显式拉取。
+   - 移动端资源钩子：按 `TAURI_ENV_PLATFORM` 分流——`windows`、`macos`/`darwin`、`linux` 桌面平台跳过全部移动端图标与启动屏脚本；`android` 仅执行 `sync-android-icons.mjs` 与 `patch-android-splash.mjs`（同时写入 `proguard-hghubx.pro` keep 规则、`build.gradle.kts` 的 `localeFilters`、`isShrinkResources = true`、`useLegacyPackaging = true`（下载的 externalBin ffmpeg 与 `libc++_shared.so` 需在安装时解压为 nativeLibraryDir 下的真实文件），并把各 ABI 的 `libc++_shared.so` 写入 `jniLibs`（Android 预编译 ffmpeg 动态依赖它）、`META-INF` 排除，以及在 `compile*Kotlin` 之前运行的 `patchWryWebViewClient`、`patchWryPermissions` 与 `patchWryRenderProcessGone` 任务以修补 `wry` 生成的 `RustWebViewClient.kt` 多线程拦截安全、WebView 渲染进程崩溃/OOM 恢复（配合 `WryActivity.kt` `isChangingConfigurations()` 保留 Rust 侧窗口属性重建 `RustWebView`）与 `WryActivity.kt`/`RustWebChromeClient.kt` 并发权限安全）；`ios` 仅执行 `generate-ios-icons.mjs` 与 `sync-ios-icons.mjs`（设置 `HGHUBX_SKIP_IOS_ICONS=1` 时跳过；iOS 启动屏补丁由 `scripts/build-ios-unsigned.sh` 执行）；未设置或未知平台值时回退运行全部 4 个脚本以保持向后兼容（设置 `HGHUBX_SKIP_IOS_ICONS=1` 时跳过 iOS 图标脚本）。
    随后打包 `dist`。桌面入口为 `pnpm tauri build`；开发为 `pnpm tauri dev`。
 3. `make check` 等价于 `test-rust` + `test-web` + `i18n` + `docs` + `budget` + `release-check` + `purity` + `workflows`：
    `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check -l`（告警模式，不阻断）、
@@ -80,26 +81,29 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
    `node scripts/check-size-budgets.mjs`、`node scripts/check-version-sync.mjs`、
    `node scripts/check-shell-purity.mjs`、`node scripts/check-apple-workflows.mjs`。它**不包含**
    `pnpm test:smoke` 与 TV 验收；smoke 由 CI 的独立 job 和 `make test-smoke` 执行。
-4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
+4. 标准版 CI 日常校验（`ci.yml`，`pull_request`、推送 `main` 或 `pghugx`、每周一 `03:00 UTC` 定时审计或手动 `mode=ci|playback|audit`）：
    - `frontend`：Node 22、pnpm 12、版本字段检查（同时校验标准版与 TV 版）、i18n 源键与官方包检查（`check-i18n.mjs`，官方包缺词仅作非阻断告警）、语言包静态安全与覆盖率检查（`check-i18n-packs.mjs --no-summary`）、文档链接、纯壳边界守卫（`check-shell-purity.mjs`，覆盖 `i18n/`）、Apple 工作流与 Xcode 27 选择器检查（`check-apple-workflows.mjs`）、标准版 `pnpm build`、源插件 SDK 类型声明检查（`pnpm exec tsc -p sdk/source-plugin/v1/tsconfig.json`）、尺寸预算。
    - `rust`：Linux 系统依赖、`cargo fmt -- --check -l`（普通日志提示模式，不发 PR `::warning::` 注解，避免在独立格式化与预算重算 PR 前误阻断历史紧凑排版文件）、`cargo check --all-targets`、`cargo clippy --all-targets`（默认告警模式保留 `clippy::correctness` deny）、`cargo test --lib`。
    - `smoke`：安装 Chromium，以 `matrix.shard`（`1/4`、`2/4`、`3/4`、`4/4`，`fail-fast: false`）按耗时权重均衡并行运行 `pnpm test:smoke --shard "${{ matrix.shard }}"`（覆盖全部 35 项无需 FFmpeg 的离线浏览器常驻回归，包括迁自 `playback` 的 `test-ios-native-media.mjs`、`test-inplace-search-back.mjs`、`test-network-settings.mjs`，以及 `test-error-boundary.mjs`、`test-ui-resilience.mjs` 等；本地无参 `pnpm test:smoke` 仍运行全量）。
    - `playback`：优先使用运行器的 FFmpeg 和浏览器；需要安装 FFmpeg 时沿用维护者指定的清华源
      `https://mirrors.tuna.tsinghua.edu.cn/ubuntu/`，失败不自动换源。单次工作流并行执行 `core`（`seek,legacy,lifecycle,gesture,fullscreen-identity,portrait-fit,ambient`）与 `extended`（`proxy,post-flicker,episode-toast,balance-volume,recovery`），覆盖全部 12 项依赖 FFmpeg 的播放诊断场景；无需 FFmpeg 的 `ios-native` 与 `review`（搜索返回键与网络设置）已在 `smoke` 中并行覆盖，不在此重复执行（手动 `mode=playback` 或本地 `pnpm test:playback --scenarios ios-native,review` 仍保持可用）。
    - `audit`：仅在每周定时（`schedule`）或手动 `mode=audit` 运行，执行 `pnpm audit --audit-level=high` 与 `cargo audit --file src-tauri/Cargo.lock`（缓存 `cargo-audit`），不阻塞日常 PR。
-5. 标准版 CD 打包与发布（`release.yml`，推送 `v*` tag 或手动触发）：在分支上手动运行且 `tag` 留空时，
-   只构建所选范围（如 `platforms=ios` 仅验证未签名 ipa），不发布 GitHub Release。`preflight` 统一先跑 `node scripts/typecheck.mjs`、`check-i18n.mjs`、`check-doc-links.mjs`，因此下游各平台构建 job 统一设 `HGHUBX_SKIP_TYPECHECK=1` 避免重复类型检查；各平台构建 job 先跑
+5. 标准版 CD 打包与发布（`release.yml`，推送 `v*` tag 或手动触发）：在任意分支上手动运行且 `tag` 留空时，
+   只构建所选范围（如 `platforms=ios` 仅验证未签名 ipa），不发布 GitHub Release。分叉仓库缺少
+   `ANDROID_KEY_*` 时，手动编译改出 debug APK 产物；正式发版仍要求签名 secret。`preflight` 统一先跑 `node scripts/typecheck.mjs`、`check-i18n.mjs`、`check-doc-links.mjs`，因此下游各平台构建 job 统一设 `HGHUBX_SKIP_TYPECHECK=1` 避免重复类型检查；各平台构建 job 先跑
    `node scripts/set-version.mjs "$V"`：同步 `package.json`、`tauri.conf.json`（含
-   `bundle.android.versionCode`）、`Cargo.toml` 和 `Cargo.lock` 的 `hghubx` 版本。
-   `versionCode = major*1_000_000 + minor*1_000 + patch`，minor/patch 超过 999 会报错。
+   `bundle.android.versionCode`）、`Cargo.toml` 和 `Cargo.lock` 的 `pghugx` 版本。
+   分叉版本号为 `x.y.z+pg.n`：`x.y.z` 跟随所基于的上游版本，`n` 是本仓库修订号。
+   `versionCode = (major*1_000_000 + minor*1_000 + patch)*100 + n`，以便覆盖官方 `3.9.3` 的 `3009003`。
+   major 超过 99、minor/patch 超过 999 或 `n` 超过 99 会报错。
    正式发布各平台 job 直接沿用 `src-tauri/Cargo.toml` `[profile.release]`（`lto = true`、`codegen-units = 1`、`opt-level = "z"`、`panic = "abort"`、`strip = true`，仅 `harmonyos` 安装宿主工具 `ohrs`/`tauri-cli` 时局部用 `thin`/`8` 加速），手动 `quick=true` 仅缩减编译架构（跳过 Android `x86_64` 与 macOS Intel），不再改变 LTO/codegen 参数。
 6. 平台产物：
    - Windows：NSIS 安装包 + `HGhubX_<version>_x64_portable.zip`（桌面 `TAURI_ENV_PLATFORM` 自动跳过移动端图标/启动屏脚本）；NSIS 安装与卸载界面由 [`tauri.windows.conf.json`](../../src-tauri/tauri.windows.conf.json)、自托管模板 [`src-tauri/nsis/installer.nsi`](../../src-tauri/nsis/installer.nsi)、[`src-tauri/nsis/updater-guard.nsh`](../../src-tauri/nsis/updater-guard.nsh)（原生 `dwmapi` 深色标题栏跟随、`/UPDATE` 防降级与 `.json` 关联钩子）、[`src-tauri/nsis/languages/`](../../src-tauri/nsis/languages/SimpChinese.nsh)（简中 `Microsoft YaHei UI` / 繁中 `Microsoft JhengHei UI` / 英文 `Segoe UI`）及 [`scripts/generate-nsis-artwork.mjs`](../../scripts/generate-nsis-artwork.mjs) 生成的 2× 品牌 BMP 统一驱动：版本升级直接原地覆盖并保留数据与安装目录（不再默认先调用旧卸载器），同版本重装/卸载与降级防护及 `/P /UPDATE` 静默升级链路完整保留；卸载向导与安装向导 1:1 共享品牌图标（`MUI_UNICON`）、2× 右侧顶栏图（`MUI_HEADERIMAGE_UNBITMAP`）、2× 欢迎/完成侧图（`MUI_UNWELCOMEFINISHPAGE_BITMAP`）、四页向导（欢迎→确认含默认不勾选「同时删除应用数据」→进度→完成）并由安装段持久化 `$LANGUAGE` 供卸载器无损继承。
-   - Android 标准版：`android` job 拆分为三 ABI 并行动态矩阵（正式发布与 `platforms=android` 编 `aarch64`、`armv7`、`x86_64`；手动 `quick=true` 缩减为 `aarch64`、`armv7`；显式 `platforms=android-arm64` 仅编 `aarch64`）。每个矩阵分片仅安装对应单个 Rust target（`aarch64-linux-android`/`armv7-linux-androideabi`/`x86_64-linux-android`），使用独立 `rust-cache` 键 `android-standard-${{ matrix.abi }}`，并经 `.github/actions/setup-android-sdk` 启用 Gradle 缓存（`android-gradle-v1`）且按已安装组件跳过多余的 `sdkmanager --install`；随后执行 `pnpm tauri android build --apk --split-per-abi --target ${{ matrix.abi }}`，用 secrets 中的 keystore `apksigner` 签名，文件名为 `HGhubX_<version>_<abi>.apk`，随后 `aapt2 dump badging` 打印实际 `versionCode` 并上传独立 artifact `android-${{ matrix.abi }}`。
+   - Android 标准版：`android` job 拆分为三 ABI 并行动态矩阵（正式发布与 `platforms=android` 编 `aarch64`、`armv7`、`x86_64`；手动 `quick=true` 缩减为 `aarch64`、`armv7`；显式 `platforms=android-arm64` 仅编 `aarch64`）。每个矩阵分片仅安装对应单个 Rust target（`aarch64-linux-android`/`armv7-linux-androideabi`/`x86_64-linux-android`），使用独立 `rust-cache` 键 `android-standard-${{ matrix.abi }}`，并经 `.github/actions/setup-android-sdk` 启用 Gradle 缓存（`android-gradle-v1`）且按已安装组件跳过多余的 `sdkmanager --install`；随后执行 `pnpm tauri android build --apk --split-per-abi --target ${{ matrix.abi }}`，用 secrets 中的 keystore `apksigner` 签名，文件名为 `HGhubX_<version>_<abi>.apk`，随后 `aapt2 dump badging` 打印实际 `versionCode` 并上传独立 artifact `android-${{ matrix.abi }}`。手动编译且未配置签名 secret、也未填写 tag 时，改为 `--debug` 构建并上传 `HGhubX_<version>_<abi>-debug.apk`。
    - macOS：合入单个运行在 `macos-latest` 上的 `macos` job（避免额外占用多个稀缺 macOS runner 排队），并由 [`scripts/check-apple-workflows.mjs`](../../scripts/check-apple-workflows.mjs) 校验 `release.yml`（禁止拆回 `macos-build`、要求 `macos` 使用 `rust-cache` 键 `macos`，所有 `macos`/`macos-*` job 运行在 `macos-latest`、缓存键以 `macos` 开头并与 `ios-xcode27` 隔离，且不得引用 `xcode-27`/`xcode-select`/`select-xcode-27.sh`）。该 runner 安装 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`（手动 `quick=true` 仅装 `aarch64-apple-darwin`），先准备桌面更新公钥、只执行一次 `pnpm run build:web`，并通过 `tiffutil -cathidpicheck` 将 `src-tauri/icons/dmg-background.png`（`660×400` @ 72 DPI）与 `dmg-background@2x.png`（`1320×800` @ 144 DPI，均由 [`scripts/generate-dmg-background.mjs`](../../scripts/generate-dmg-background.mjs) 从 `src-tauri/icons/dmg-background.svg` 生成）合成为 Retina 多分辨率 `src-tauri/target/dmg-background.tiff`，再以 `TAURI_BUNDLER_DMG_IGNORE_CI=true` 与 `beforeBuildCommand: ""` 按 `aarch64-apple-darwin`（`arm64`）和 `x86_64-apple-darwin`（`x86_64`，`quick=true` 时跳过）顺序执行 `pnpm tauri build --target ...` 并校验单架构切片（`lipo -archs`），产出 ad-hoc 签名的 `HGhubX_<version>_arm64.dmg` 与 `HGhubX_<version>_x86_64.dmg`（`quick` 仅产 `_arm64.dmg`），不产生中间 `macos-bin-*` 产物；在 `updater_mode != 'off'` 时分别归档经 `codesign --verify --deep --strict` 与 `lipo -archs` 校验的 `HGhubX_<version>_arm64.app.tar.gz` 与 `HGhubX_<version>_x86_64.app.tar.gz`，在 `verify` 模式下经 `desktop-updater-release.mjs` 统一签验后上传 `macos`。
    - iOS：运行在 `xcode-27` 镜像，Rust 工具链仅安装 `aarch64-apple-ios`（移除未使用的 `aarch64-apple-ios-sim`），通过 [`scripts/select-xcode-27.sh`](../../scripts/select-xcode-27.sh) 自动匹配最新 `Xcode 27.x`（兼容补丁号、`beta`、`RC`、连字符命名及单 `Xcode.app` 的 `PlistBuddy` 版本回退），在未找到 `Xcode 27.x` 或 `xcodebuild -showsdks` 缺少 `iphoneos27` SDK 时立即失败（仅检测到 `iphoneos27.0` 时发出告警）；随后执行 `pnpm tauri ios init --ci`，用 PlistBuddy 补横竖屏与相机权限（同时由 `Info.ios.plist` 提供本地网络权限与 `hghubx://` 深链），再跑
      `scripts/build-ios-unsigned.sh <version>`（前置执行一次 `generate-ios-icons.mjs` 与 `sync-ios-icons.mjs --required` 后向 `pnpm tauri ios build` 传入 `HGHUBX_SKIP_IOS_ICONS=1`，避免 `beforeBuildCommand` 重复生成/同步图标）；Xcode `CODE_SIGNING_ALLOWED=NO` 编译后执行 `xattr -cr`、`codesign --force --deep --sign - --timestamp=none`、`otool -l` 校验 `LC_CODE_SIGNATURE` 并以 `zip -qrX` 产出 `HGhubX_<version>_ios.ipa`，同时打印打包后 `Info.plist` 的 `DTSDKName`/`DTXcode` 以便核验。
-   - Linux：运行在 `ubuntu-22.04`（保持清华 APT 镜像与 `install-webkitgtk` 缓存；保持 `rustc` 默认链接器不变，因 Rust ≥ 1.90 stable 在 `x86_64-unknown-linux-gnu` 上已默认使用内置 `rust-lld`，无需额外安装系统 `lld` 破坏 WebKitGTK 缓存），`pnpm tauri build` 按 `src-tauri/tauri.linux.conf.json` 与自托管桌面模板 [`src-tauri/linux/hghubx.desktop`](../../src-tauri/linux/hghubx.desktop)（`Exec={{exec}} %U`、`StartupNotify=true`）同时产出 deb 与 rpm，文件名 `HGhubX_<version>_amd64.deb` 与 `HGhubX_<version>_x86_64.rpm`。
+   - Linux：运行在 `ubuntu-22.04`（保持清华 APT 镜像与 `install-webkitgtk` 缓存；保持 `rustc` 默认链接器不变，因 Rust ≥ 1.90 stable 在 `x86_64-unknown-linux-gnu` 上已默认使用内置 `rust-lld`，无需额外安装系统 `lld` 破坏 WebKitGTK 缓存），`pnpm tauri build` 按 `src-tauri/tauri.linux.conf.json` 与自托管桌面模板 [`src-tauri/linux/pghugx.desktop`](../../src-tauri/linux/pghugx.desktop)（`Exec={{exec}} %U`、`StartupNotify=true`）同时产出 deb 与 rpm，文件名 `HGhubX_<version>_amd64.deb` 与 `HGhubX_<version>_x86_64.rpm`。
    - HarmonyOS：`harmonyos` job 先执行 `node scripts/patch-ohos-cargo.mjs`（仅在 CI 临时切换 `richerfu/tauri` `feat-openharmony` 依赖、剥离桌面端 `deep-link`/`single-instance`/`updater` 与 `core:app:allow-exit` 权限，并精确锁定全套 `ohos-*-binding` 与传递依赖的 `ohos-*-sys` 版本，防止无锁重新解析时因上游 `0.0.x`/`0.1.x` 漂移触发双份 `ohos-udmf-sys`/`ohos-image-native-sys` 类型冲突），在 `cargo tauri ohos init --ci` 前仅运行一次 `pnpm run build:web`，初始化后执行 `node scripts/patch-ohos-project.mjs`（注入原生桥接插件，并为 `entry_mobile`/`entry_desktop` 的 `module.json5` 统一开启 `compressNativeLibs: true` 以压缩打入 `.hap` 的 `.so`、安装时由系统自动解压），再通过 OpenHarmony SDK 与 `cargo tauri ohos build --target aarch64 --config '{"build":{"beforeBuildCommand":""}}'`（跳过重复前端构建；若仅产出 `libhghubx_lib.so` 未产出 `.hap`，回退 `ohpm install` + `hvigorw assembleHap`）产出未签名包 `HGhubX_<version>_ohos_arm64_unsigned.hap`。
 7. 标准版 `release` job（`release.yml`）依赖 `preflight`、六个标准版平台构建 job（不含 TV）以及 `sign-desktop-update`，在 `!cancelled()` 且
    `windows`、`android`、`macos`、`linux` 全部成功（`ios` 与 `harmonyos` 允许成功或失败）、且桌面更新处于发布签名模式时 `sign-desktop-update` 成功时执行；发布条件是 `v*` tag ref，
@@ -109,7 +113,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
    正文格式以 `docs/release-notes/TEMPLATE.md` 与 AGENTS.md「Release 描述格式」为准：维护者发布前
    按模板写 `docs/release-notes/<tag>.md`；自动生成说明只是缺文件时的兜底。
 8. TV 子项目独立 CI / CD 工作流（`tv.yml` + `tv-release.yml`）：
-   - `tv.yml`（`TV CI`）：在 `pull_request` / 推送 `main` 且 TV 专属或共享依赖路径变化时（或手动触发）执行
+   - `tv.yml`（`TV CI`）：在 `pull_request` / 推送 `main` 或 `pghugx` 且 TV 专属或共享依赖路径变化时（或手动触发）执行
      `node scripts/check-version-sync.mjs --target tv`、`VITE_APP_EDITION=tv pnpm build`、
      `node scripts/test-tv-remote.mjs` 与 `node scripts/test-tv-fixes.mjs`（本地可用 `pnpm test:tv-fixes` 单独运行 7 场景 TV 回归）。
    - `tv-release.yml`（`TV Release`）的 `preflight` 增加 `node scripts/typecheck.mjs`；`package` 拆分为三 ABI 并行矩阵（`aarch64`、`armv7`、`x86_64`，手动 `quick=true` 时缩减为 `aarch64`、`armv7`），统一沿用 `src-tauri/Cargo.toml` `[profile.release]`（`lto = true`、`codegen-units = 1`、`opt-level = "z"`）并设 `HGHUBX_SKIP_TYPECHECK=1`，每分片仅安装对应单个 Rust target、使用独立 `rust-cache` 键 `android-tv-${{ matrix.abi }}` 与 `setup-android-sdk` Gradle 缓存（`android-gradle-v1`），在推送 `tv-v*` tag 或手动触发时执行 `node scripts/set-version.mjs --target tv "$V"`
@@ -124,7 +128,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 
 ## 客户端更新
 
-- 标准版与 TV 版分别检查自己的正式发布。标准版在用户同意使用协议后检查，不依赖登录或导入视频源；
+- 标准版与 TV 版分别检查 `yu1ec/HGhubX` 的正式发布，不再读取上游 `zxsos/HGhubX`。标准版在用户同意使用协议后检查，不依赖登录或导入视频源；
   TV 在协议、启动解锁和片库状态就绪后检查。两端启动延迟 3 秒，只在界面可见时发起，成功后间隔
   6 小时、失败后间隔 15 分钟；恢复前台仅在到期时检查。自动与手动检查共享同一正在进行的请求。
   自动检查失败不弹窗；发现新版本后在「设置」入口显示提示，不会自行下载、切换页面或打断播放。
@@ -143,7 +147,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 
 - 仓库根目录 [`altstore.json`](../../altstore.json) 是 AltStore Classic / SideStore 通用源，指向正式
   Release 的 `HGhubX_<version>_ios.ipa`。在客户端添加
-  `https://raw.githubusercontent.com/zxsos/HGhubX/main/altstore.json` 后即可安装并接收更新提示；
+  `https://raw.githubusercontent.com/yu1ec/HGhubX/pghugx/altstore.json` 后即可安装并接收更新提示；
   IPA 由侧载客户端用用户的 Apple ID 重签。
 - 每次标准版正式发布后，在仓库根目录运行 `node scripts/update-altstore-source.mjs <version>`，随后提交。
   维护脚本需要 Python 3，默认下载正式 IPA，也可用 `--ipa <路径>` 读取已下载的同一产物。
@@ -190,16 +194,16 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 
 ## 状态转换
 
-- 版本：源版本（tag 或 `tauri.conf.json` / `tauri.tv.conf.json`）→ `set-version.mjs` 校验 `major.minor.patch`（支持预发布后缀）→
+- 版本：源版本（tag 或 `tauri.conf.json` / `tauri.tv.conf.json`）→ `set-version.mjs` 校验 `major.minor.patch` 或 `major.minor.patch+pg.n` →
   标准版写四份文件、TV 版（`--target tv`）写 `src-tauri/tauri.tv.conf.json` → 平台构建。`check-version-sync.mjs` 由 `ci.yml` 的 `frontend` job 调用；
   它要求标准版四处版本字符串一致，并检查标准版与 TV 版 Android `versionCode` 与公式推导值一致。
-- 双端同版发布时，在同一提交中分别更新标准版和 TV 版的版本字段与说明，推送指向该提交的 `vX.Y.Z` 和 `tv-vX.Y.Z` 标签。两条发布工作流独立构建，TV 版不抢占 Latest，首次正式发布的群通知串行发送。
-- Android versionCode：版本号解析 → `major*1e6 + minor*1e3 + patch` → 写入
+- 双端同版发布时，在同一提交中分别更新标准版和 TV 版的版本字段与说明，推送指向该提交的 `vX.Y.Z+pg.n` 和 `tv-vX.Y.Z+pg.n` 标签。两条发布工作流独立构建，TV 版不抢占 Latest。
+- Android versionCode：版本号解析 → `(major*1e6 + minor*1e3 + patch)*100 + n` → 写入
   `bundle.android.versionCode` → APK 签名 → `aapt2` 复核。
 - iOS：`ios init` 生成工程 → 补 plist → 启动 Tauri options server → Xcode release 构建 →
   `CODE_SIGNING_ALLOWED=NO` → `xattr -cr` + ad-hoc `codesign` + `LC_CODE_SIGNATURE` 校验 → `zip -qrX` 打包 Payload → `unzip -tq` 校验 → artifact。
-- CI / CD：PR 或推送 `main` 触发 `ci.yml`（`frontend`/`rust`/`smoke`/`playback`，不打包；每周一 `03:00 UTC` 或手动 `mode=audit` 运行 `audit`，手动另支持 `mode=ci|playback`）。
-  `v*` tag 触发 `release.yml` 全平台构建；手动打包通过 `release.yml` 的 `platforms`、`quick`、`verify_desktop_updater` 选范围，
+- CI / CD：PR 或推送 `main` / `pghugx` 触发 `ci.yml`（`frontend`/`rust`/`smoke`/`playback`，不打包；每周一 `03:00 UTC` 或手动 `mode=audit` 运行 `audit`，手动另支持 `mode=ci|playback`）。
+  `v*` tag 触发 `release.yml` 全平台构建；任意分支都可手动运行 `Release` / `TV Release` / `CI`，通过 `platforms`、`quick`、`verify_desktop_updater` 选范围，
   `tag` 留空或开启 `verify_desktop_updater` 时只上传 Actions 产物，不进入发布任务。
 - 发布：预检产生唯一的 `release_tag` 与预发布标记 → 构建与签名 → release job 读取同一标签的
   版本说明并创建或更新 GitHub Release。预检先校验版本字符格式，手动标签与触发引用冲突则失败；
@@ -212,7 +216,7 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
 - **全量校验默认通过 PR 交由 GitHub Actions 执行**：常规全量检查（`make check`、`pnpm test:smoke`、`make test-tv`、`cargo test` 与播放回归）直接提 PR 由 GitHub Actions 承担，不在本地耗时执行全量 check；本地仅按需做轻量定向核验或响应维护者明确要求，验证记录以 Actions 结果及实际已跑命令的字面输出为准。
 
 - 版本字段必须同步：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、
-  `src-tauri/Cargo.lock` 的 `hghubx`。只改一处会造成“关于页/更新检查/安装包”版本错位。
+  `src-tauri/Cargo.lock` 的 `pghugx`。只改一处会造成“关于页/更新检查/安装包”版本错位。
 - `custom-protocol` feature 不能删；Tauri 打 iOS/桌面包会传这个 feature，缺失会导致
   `tauri ios build` 直接报错。
 - 尺寸预算按关注点只降不升：`check-size-budgets.mjs` 计非空非注释代码行；`--update` 默认拒绝

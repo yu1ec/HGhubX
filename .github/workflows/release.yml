@@ -2,6 +2,7 @@ name: Release
 run-name: "Release · ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || github.ref_name }}${{ inputs.platforms != '' && inputs.platforms != 'all' && format(' ({0})', inputs.platforms) || '' }}"
 
 # 标准版打包与发布（CD）：推送 v* tag 或手动触发时先跑轻量前置门禁，再按平台编译并发布标准版 GitHub Release。
+# 分叉仓库可在任意分支手动 Run workflow：tag 留空只出 Actions 产物；缺少 ANDROID_KEY_* 时改出 debug APK。
 # 日常 CI 校验见 .github/workflows/ci.yml；TV 版独立发版见 .github/workflows/tv-release.yml。
 on:
   push:
@@ -87,9 +88,9 @@ jobs:
 
           # Job outputs are interpolated into build scripts and asset names. Only semantic-version
           # characters are allowed through, including the existing +hg.N and pre-release forms.
-          VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+pg\.(0|[1-9][0-9]*))?$'
           if [[ ! "$V" =~ $VERSION_PATTERN ]]; then
-            echo "::error::发布构建版本须是有效版本号（如 3.3.0、3.3.0+hg.1）"
+            echo "::error::发布构建版本须是有效版本号（如 3.9.3、3.9.3+pg.1）"
             exit 1
           fi
 
@@ -250,7 +251,17 @@ jobs:
       - name: 生成 Android 工程
         run: pnpm tauri android init --ci
       - name: 编译 APK（${{ matrix.abi }}）
-        run: pnpm tauri android build --apk --split-per-abi --target ${{ matrix.abi }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ] && [ -z "${RELEASE_TAG:-}" ]; then
+            echo "未配置 ANDROID_KEY_BASE64，手动编译改为 debug APK"
+            pnpm tauri android build --debug --apk --split-per-abi --target ${{ matrix.abi }}
+          else
+            pnpm tauri android build --apk --split-per-abi --target ${{ matrix.abi }}
+          fi
       - name: 签名 APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
@@ -258,18 +269,32 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           VERSION: ${{ needs.preflight.outputs.version }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_BASE64:-}" ]; then
-            echo "::error::缺少 ANDROID_KEY_BASE64 secret，无法签名"; exit 1
-          fi
           PREFIX="HGhubX"
+          mkdir -p artifacts
+          found=0
+          AAPT2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            if [ -n "${RELEASE_TAG:-}" ]; then
+              echo "::error::缺少 ANDROID_KEY_BASE64 secret，无法签名正式包"; exit 1
+            fi
+            for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-debug.apk'); do
+              abi="$(basename "$(dirname "$(dirname "$f")")")"
+              out="artifacts/${PREFIX}_${VERSION}_${abi}-debug.apk"
+              cp "$f" "$out"
+              found=$((found+1))
+            done
+            if [ "$found" -eq 0 ]; then echo "::error::没有找到 debug APK"; exit 1; fi
+            for a in artifacts/*.apk; do "$AAPT2" dump badging "$a" | grep -m1 "^package:"; done
+            ls -lh artifacts
+            exit 0
+          fi
           KS="$RUNNER_TEMP/release.keystore"
           echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
           BT="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           APKSIGNER="$ANDROID_HOME/build-tools/$BT/apksigner"
-          mkdir -p artifacts
-          found=0
           for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
             abi="$(basename "$(dirname "$(dirname "$f")")")"
             out="artifacts/${PREFIX}_${VERSION}_${abi}.apk"
@@ -283,7 +308,6 @@ jobs:
           done
           rm -f "$KS"
           if [ "$found" -eq 0 ]; then echo "::error::没有找到 release APK"; exit 1; fi
-          AAPT2="$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
           for a in artifacts/*.apk; do "$AAPT2" dump badging "$a" | grep -m1 "^package:"; done
           ls -lh artifacts
       - uses: actions/upload-artifact@v7
@@ -343,6 +367,7 @@ jobs:
           for spec in "${TARGETS[@]}"; do
             TARGET="${spec%%:*}"
             ARCH="${spec##*:}"
+            node scripts/fetch-ffmpeg.mjs "$TARGET"
             TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri build \
               --target "$TARGET" \
               --config '{"build":{"beforeBuildCommand":""},"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
@@ -657,6 +682,7 @@ jobs:
           cargo tauri --version
           ohrs --version
           pnpm run build:web
+          node scripts/fetch-ffmpeg.mjs aarch64-unknown-linux-ohos
           cd src-tauri
           cargo tauri ohos init --ci
           node "$ROOT/scripts/patch-ohos-project.mjs"

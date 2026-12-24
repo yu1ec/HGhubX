@@ -17,12 +17,12 @@ const { values: options, positionals } = parseArgs({
   },
 });
 const [version] = positionals;
-if (positionals.length !== 1 || !/^\d+\.\d+\.\d+$/.test(version)) {
-  console.error("用法: node scripts/update-altstore-source.mjs <x.y.z> [--ipa file] [--size bytes] [--date YYYY-MM-DD] [--notes text]");
+if (positionals.length !== 1 || !/^\d+\.\d+\.\d+(?:\+pg\.\d+)?$/.test(version)) {
+  console.error("用法: node scripts/update-altstore-source.mjs <x.y.z+pg.n> [--ipa file] [--size bytes] [--date YYYY-MM-DD] [--notes text]");
   process.exit(1);
 }
 
-const REPO = "zxsos/HGhubX";
+const REPO = "yu1ec/HGhubX";
 const asset = `HGhubX_${version}_ios.ipa`;
 const downloadURL = `https://github.com/${REPO}/releases/download/v${version}/${asset}`;
 

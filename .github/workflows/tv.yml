@@ -39,7 +39,7 @@ on:
       - ".github/workflows/tv.yml"
       - ".github/actions/**"
   push:
-    branches: [main]
+    branches: [main, pghugx]
     paths:
       - "src/tv/**"
       - "src/shared/**"

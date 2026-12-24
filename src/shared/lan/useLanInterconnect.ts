@@ -549,7 +549,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
     const legacy = optionsRef.current.legacy;
     const syncData = (await legacy?.buildLegacySyncData?.()) ?? null;
     const includeSource = legacy?.hasActiveSource?.() ?? true;
-    const localName = configRef.current?.deviceName || defaultDeviceName || "HGhubX";
+    const localName = configRef.current?.deviceName || defaultDeviceName || "PGhugX";
 
     let res: TvBidirectionalSyncResult;
     if (peer.paired && peer.pairId) {

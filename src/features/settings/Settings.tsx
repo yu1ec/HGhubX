@@ -43,6 +43,7 @@ import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { IBack, IBoltF, IBroom, IChevR, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
 import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
+import MergeDirSettings from "./MergeDirSettings";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
@@ -1020,6 +1021,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <div className="text-[14px] font-semibold text-on tabular-nums mt-0.5">{tr("settings.favoritesWatchHistoryItems", favs.length, history.length)}</div>
               </div>
             </div>
+            {platform !== "ios" && <MergeDirSettings />}
             <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><ICompress size={16} /></span>
               <div className="flex-1 min-w-0">

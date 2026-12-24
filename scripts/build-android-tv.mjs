@@ -55,7 +55,25 @@ function runFrontend(script) {
   runPnpm(["run", effectiveScript]);
 }
 
+function androidFfmpegTriple() {
+  const explicit = (process.env.TAURI_ENV_TARGET_TRIPLE ?? "").trim();
+  if (explicit) return explicit;
+  const arch = (process.env.TAURI_ENV_ARCH ?? "").trim().toLowerCase();
+  const platform = (process.env.TAURI_ENV_PLATFORM ?? "").trim().toLowerCase();
+  if (arch === "arm" || arch === "armv7" || platform === "androideabi") return "armv7-linux-androideabi";
+  if (arch === "x86_64") return "x86_64-linux-android";
+  if (arch === "aarch64" || arch === "arm64") return "aarch64-linux-android";
+  return "";
+}
+
 function prepareAndroid() {
+  const triple = androidFfmpegTriple();
+  if (triple) run(process.execPath, [join(root, "scripts", "fetch-ffmpeg.mjs"), triple]);
+  else {
+    for (const item of ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]) {
+      run(process.execPath, [join(root, "scripts", "fetch-ffmpeg.mjs"), item]);
+    }
+  }
   for (const script of [
     "sync-android-icons.mjs",
     "patch-android-splash.mjs",

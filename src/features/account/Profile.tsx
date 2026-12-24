@@ -1,4 +1,6 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
+import { DownloadsPage } from "../download/DownloadsPage";
+import { useDownloadTasks } from "../download/downloadTasks";
 import { Loader } from "../../shared/ui/ios/effects";
 import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
 import { createPortal } from "react-dom";
@@ -103,6 +105,9 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
    * 也让快照在真实源就绪后的同一轮渲染里同步上屏（#386）。 */
   const sourceReady = sourceStateStatus !== "loading";
   const [tab, setTab] = useState<"fav" | "history">("fav");
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const downloadTasks = useDownloadTasks();
+  const runningDownloadTasks = downloadTasks.length;
   const [scanOpen, setScanOpen] = useState(false);
   const [favKind, setFavKind] = useState<"video" | "post">("video");
   const [favSourceFilter, setFavSourceFilter] = useState<string>("all");
@@ -2360,6 +2365,12 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
+      {downloadsOpen && <DownloadsPage active={active} onClose={() => setDownloadsOpen(false)} />}
+      <div className="shrink-0 px-4" style={{ paddingTop: "calc(var(--sat, 0px) + 8px)" }}>
+        <Button onClick={() => setDownloadsOpen(true)} className="ios-filter-pill min-h-[36px] px-3 text-[12px] pressable">
+          {runningDownloadTasks ? tr("download.libraryTitleWithTasks", runningDownloadTasks) : tr("download.libraryTitle")}
+        </Button>
+      </div>
       <div className={`ios-page-heading ${isMobile ? "ios-profile-heading" : "flex items-center gap-3"} shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
         {isMobile ? (
           <>

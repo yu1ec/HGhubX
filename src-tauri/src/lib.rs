@@ -4,6 +4,7 @@ mod authors;
 mod cache;
 mod categories;
 mod danmaku;
+mod download;
 mod desktop_mini_pip;
 mod desktop_portrait;
 mod env;
@@ -1084,6 +1085,20 @@ pub fn run() {
             api::feed::api_user_videos,
             authors::api_popular_authors,
             api::video::api_video,
+            download::download_ffmpeg,
+            download::download_list,
+            download::download_episodes,
+            download::download_tasks,
+            download::download_save_task,
+            download::download_remove_task,
+            download::download_merge,
+            download::download_append,
+            download::download_mark,
+            download::download_delete,
+            download::download_reveal,
+            download::download_merge_dir,
+            download::download_set_merge_dir,
+            download::download_pick_merge_dir,
             api::video::api_play,
             api::video::api_comments,
             api::video::api_comment_send,

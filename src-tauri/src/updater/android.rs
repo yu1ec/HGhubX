@@ -3,8 +3,7 @@
 
 use super::{
     apk_cache_filename, download_candidates, get_official_with_doh, is_newer, parse_sha256_digest,
-    remove_stale_apks, stable_version,
-    standard_release_version, standard_version, stream_apk, ApkTransfer, DownloadControl,
+    remove_stale_apks, standard_release_version, standard_version, stream_apk, ApkTransfer, DownloadControl,
     MAX_APK_BYTES, REPO,
 };
 use once_cell::sync::Lazy;
@@ -17,7 +16,7 @@ const APK_PREFIX: &str = "hghubx-android-update";
 const APK_PART: &str = "hghubx-android-update.apk.part";
 const CATALOG_HOST: &str = "api.github.com";
 const RELEASE_HOST: &str = "github.com";
-const STANDARD_ID: &str = "com.hghubx.app";
+const STANDARD_ID: &str = "com.pghugx.app";
 
 static DOWNLOAD: Lazy<DownloadControl> = Lazy::new(DownloadControl::new);
 static SINGLE_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -75,7 +74,7 @@ async fn latest_asset(expected_tag: &str) -> Result<OfficialAsset, String> {
         response.json().await.map_err(|err| crate::net::err_text(&err))?
     };
     let version = standard_release_version(&release)
-        .filter(|version| stable_version(version))
+        .filter(|version| standard_version(version))
         .ok_or_else(|| crate::i18n_err::key("error.updateStableOnly"))?;
     let tag = release.get("tag_name").and_then(Value::as_str)
         .ok_or_else(|| crate::i18n_err::key("error.updateMissingTag"))?;

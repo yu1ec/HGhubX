@@ -11,14 +11,14 @@
     "fileAssociations": [
       {
         "ext": ["json", "hgsrc"],
-        "name": "HGhubX Source",
+        "name": "PGhugX Source",
         "mimeType": "application/json",
         "role": "Viewer"
       }
     ],
     "linux": {
       "deb": {
-        "desktopTemplate": "linux/hghubx.desktop",
+        "desktopTemplate": "linux/pghugx.desktop",
         "depends": [
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
@@ -32,7 +32,7 @@
         ]
       },
       "rpm": {
-        "desktopTemplate": "linux/hghubx.desktop",
+        "desktopTemplate": "linux/pghugx.desktop",
         "depends": [
           "webkit2gtk4.1",
           "gtk3",

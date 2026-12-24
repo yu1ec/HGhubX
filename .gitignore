@@ -35,3 +35,6 @@ docs/API.md
 
 # Agent instructions: AGENTS.md is tracked. Keep machine-local variants out.
 AGENTS.local.md
+
+# Built by scripts/fetch-ffmpeg.mjs
+src-tauri/bin/

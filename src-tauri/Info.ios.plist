@@ -21,7 +21,7 @@
   <key>NSCameraUsageDescription</key>
   <string>扫描局域网设备二维码以连接并同步数据</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>发现并连接同一局域网内的其他 HGhubX 设备，用于传输视频源、同步记录与跨设备接力</string>
+  <string>发现并连接同一局域网内的其他 PGhugX 设备，用于传输视频源、同步记录与跨设备接力</string>
   <key>UIBackgroundModes</key>
   <array>
     <string>audio</string>
@@ -30,7 +30,7 @@
   <array>
     <dict>
       <key>CFBundleURLName</key>
-      <string>com.hghubx.app</string>
+      <string>com.pghugx.app</string>
       <key>CFBundleURLSchemes</key>
       <array>
         <string>hghubx</string>
@@ -43,7 +43,7 @@
   <array>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>HGhubX JSON Source</string>
+      <string>PGhugX JSON Source</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
@@ -55,14 +55,14 @@
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>HGhubX Source</string>
+      <string>PGhugX Source</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
       <string>Owner</string>
       <key>LSItemContentTypes</key>
       <array>
-        <string>com.hghubx.source</string>
+        <string>com.pghugx.source</string>
       </array>
     </dict>
   </array>
@@ -70,9 +70,9 @@
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
-      <string>com.hghubx.source</string>
+      <string>com.pghugx.source</string>
       <key>UTTypeDescription</key>
-      <string>HGhubX Source</string>
+      <string>PGhugX Source</string>
       <key>UTTypeConformsTo</key>
       <array>
         <string>public.json</string>

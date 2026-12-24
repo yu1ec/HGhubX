@@ -13,17 +13,19 @@ import { Avatar, Empty } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IClose, IComment, IHeart, ISendF } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
+import { DownloadPanel } from "../download/DownloadPanel";
 
 const EPISODE_CHUNK_SIZE = 50;
 
 /* ================= 选集 ================= */
-export function EpisodesPanel({ videoId, seasonPicker, episodes, current, onPick, onClose, bare = false }: {
+export function EpisodesPanel({ videoId, seasonPicker, title = "", episodes, current, onPick, onClose, bare = false }: {
   seasonPicker?: Parameters<typeof SeasonBar>[0];
-  videoId: number; episodes: Episode[]; current: number; onPick: (ep: number) => void; onClose: () => void;
+  videoId: number; title?: string; episodes: Episode[]; current: number; onPick: (ep: number) => void; onClose: () => void;
   /** 嵌在双栏抽屉里时，隐藏自带的标题栏 */
   bare?: boolean;
 }) {
   const [asc, setAsc] = useState(true);
+  const [downloadOpen, setDownloadOpen] = useState(false);
   const gridRef = useRef<HTMLDivElement>(null);
   const chunkBarRef = useRef<HTMLDivElement>(null);
 
@@ -79,12 +81,16 @@ export function EpisodesPanel({ videoId, seasonPicker, episodes, current, onPick
     pill?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeChunkId, asc, chunks?.length]);
 
+  if (downloadOpen) {
+    return <DownloadPanel videoId={videoId} title={title} episodes={episodes} onClose={() => setDownloadOpen(false)} />;
+  }
   return (
     <div className="flex flex-col h-full min-h-0">
       {bare ? (
         <div className="shrink-0 flex items-center gap-2 px-4 pt-2.5 pb-2">
           <span className="text-[12px] text-mut">{tr("feed.epsTotalWithValue", episodes.length)}</span>
           {seasonPicker && <SeasonBar {...seasonPicker} />}
+          <Button onClick={() => setDownloadOpen(true)} className="ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{tr("download.title")}</Button>
           <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
         </div>
       ) : (
@@ -92,6 +98,7 @@ export function EpisodesPanel({ videoId, seasonPicker, episodes, current, onPick
           <span className="text-[14px] font-bold text-on">{tr("common.episodes")}</span>
           <span className="text-[12px] text-mut">{tr("feed.epsTotalWithValue", episodes.length)}</span>
           {seasonPicker && <SeasonBar {...seasonPicker} />}
+          <Button onClick={() => setDownloadOpen(true)} className="ml-2 ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{tr("download.title")}</Button>
           <Button onClick={() => setAsc((v) => !v)} className="ml-auto ios-filter-pill min-h-[44px] px-3.5 text-[12px] text-on/90 pressable">{asc ? tr("feed.descending") : tr("feed.ascending")}</Button>
           <Button onClick={onClose} aria-label={tr("common.close")} className="ios-icon-button">
             <IClose size={15} />

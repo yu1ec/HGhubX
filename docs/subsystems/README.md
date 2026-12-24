@@ -10,6 +10,7 @@
 | 子系统 | 当前页面 | 主要边界 |
 | --- | --- | --- |
 | 播放 | [playback.md](playback.md) | Feed/详情播放器、HLS 恢复、seek、进度、iOS 原生媒体、Linux GStreamer |
+| 下载与合并 | [download.md](download.md) | 单集下载、ffmpeg 无损合并、补充合并、已下载/已合并标记、下载库 |
 | Feed 与详情 | [feed-and-detail.md](feed-and-detail.md) | 请求/缓存键、标签门、详情/评论/选集、预取、动作作用域 |
 | 视频源插件 | [source-plugins.md](source-plugins.md) | 导入、运行时、包更新、订阅导入、跨平台局域网互联与旧版 TV 双向同步、插件 ABI |
 | 上游线路 | [upstream-lines.md](upstream-lines.md) | 源插件线路清单、镜像发现委托、自定义线路、探测与持久化 |

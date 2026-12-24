@@ -5,7 +5,7 @@ mod installed;
 
 use super::{
     download_candidates, encode_hex, github, is_newer, official_release_asset, parse_sha256_digest,
-    stable_version, standard_release_version, ApkTransfer, DownloadCandidate, DownloadControl,
+    standard_release_version, standard_version, ApkTransfer, DownloadCandidate, DownloadControl,
 };
 use installed::Kind;
 use once_cell::sync::Lazy;
@@ -104,7 +104,7 @@ pub(crate) fn public_key() -> Option<&'static str> {
 }
 
 async fn installed_kind(app: &tauri::AppHandle) -> Option<Kind> {
-    if app.config().identifier != "com.hghubx.app" || public_key().is_none() {
+    if app.config().identifier != "com.pghugx.app" || public_key().is_none() {
         return None;
     }
     tauri::async_runtime::spawn_blocking(installed::detect).await.ok().flatten()
@@ -119,7 +119,7 @@ pub(super) async fn capability(app: tauri::AppHandle) -> Option<Value> {
 }
 
 pub(super) fn reserve(app: &tauri::AppHandle) -> Result<Value, String> {
-    if app.config().identifier != "com.hghubx.app" || public_key().is_none() {
+    if app.config().identifier != "com.pghugx.app" || public_key().is_none() {
         return Err(crate::i18n_err::key("error.updateInstallMethodUnsupported"));
     }
     let mut state = ATTEMPTS
@@ -308,7 +308,7 @@ async fn prepare(
     } else {
         response.json().await.map_err(|err| crate::net::err_text(&err))?
     };
-    let version = standard_release_version(&release).filter(|v| stable_version(v))
+    let version = standard_release_version(&release).filter(|v| standard_version(v))
         .ok_or_else(|| crate::i18n_err::key("error.updateStableOnly"))?;
     let tag = format!("v{version}");
     if tag != expected_tag {
@@ -366,7 +366,7 @@ pub(super) async fn install(
     on_progress: tauri::ipc::Channel<Value>,
 ) -> Result<Value, String> {
     let (attempt, seq) = Attempt::start(attempt_id)?;
-    if !expected_tag.strip_prefix('v').is_some_and(stable_version) {
+    if !expected_tag.strip_prefix('v').is_some_and(standard_version) {
         return Err(crate::i18n_err::key("error.updateStableOnly"));
     }
     let initial_progress = ApkTransfer {

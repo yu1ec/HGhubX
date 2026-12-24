@@ -29,6 +29,58 @@ export type VideoCard = {
   author?: Author;
 };
 
+export type EpisodeDownload = {
+  ep: number;
+  path: string;
+  size: number;
+  /** 手动「已下载」标记：只做标记，文件可删、可重下 */
+  downloaded: boolean;
+  /** 已合并进的合并文件 id；非空即不可再合并 */
+  mergedInto: string | null;
+  downloadedAt: number | null;
+};
+
+export type MergedFile = {
+  id: string;
+  path: string;
+  eps: number[];
+  size: number;
+  createdAt: number;
+};
+
+export type VideoDownloads = {
+  videoId: number;
+  title: string;
+  sourceId: string;
+  episodes: Record<number, EpisodeDownload>;
+  merged: MergedFile[];
+};
+
+export type DownloadProgress = {
+  phase: "episode" | "merge" | "done" | "error";
+  ep: number | null;
+  done: number;
+  total: number;
+  percent: number | null;
+};
+
+export type DownloadMergeDir = {
+  dir: string;
+  custom: boolean;
+};
+
+export type DownloadTaskRecord = {
+  id: string;
+  videoId: number;
+  title: string;
+  kind: "download" | "merge" | "append";
+  eps: number[];
+  qualityId: string | null;
+  error: string;
+  ep: number | null;
+  percent: number | null;
+};
+
 export type Pagination = { page: number; pages: number; size: number; total: number };
 export type Paged<T> = { items: T[]; pagination: Pagination };
 

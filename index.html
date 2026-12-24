@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#071218" />
-    <title>HGhubX</title>
+    <title>PGhugX</title>
     <script>
       try {
         // 旧主题仅用于首次升级的首帧；React 启动后会迁移并清理旧键。
@@ -30,7 +30,7 @@
           "zh-CN": {
             copied: "已复制诊断",
             copyFail: "请拍照记录下方诊断",
-            title: "HGhubX 启动遇到问题",
+            title: "PGhugX 启动遇到问题",
             desc: "请复制下方诊断反馈。如果设备支持更新 Android System WebView，可更新后重试。",
             retry: "重新启动",
             copy: "复制诊断"
@@ -38,7 +38,7 @@
           "zh-TW": {
             copied: "已複製診斷",
             copyFail: "請拍照記錄下方診斷",
-            title: "HGhubX 啟動遇到問題",
+            title: "PGhugX 啟動遇到問題",
             desc: "請複製下方診斷並回報。如果裝置支援更新 Android System WebView，可更新後重試。",
             retry: "重新啟動",
             copy: "複製診斷"
@@ -46,7 +46,7 @@
           en: {
             copied: "Diagnostics copied",
             copyFail: "Please photograph the diagnostics below",
-            title: "HGhubX failed to start",
+            title: "PGhugX failed to start",
             desc: "Please copy the diagnostics below when reporting this issue. If your device supports updating Android System WebView, update it and try again.",
             retry: "Restart",
             copy: "Copy diagnostics"
@@ -101,7 +101,7 @@
           var explanation = document.createElement("p");
           explanation.textContent = t.desc;
           explanation.style.cssText = "margin:0 0 16px;color:#c9c9d0";
-          var diagnostic = "HGhubX startup\nWebView: " + (version ? version[1] : "unknown") + "\nError: " + firstFailure.kind;
+          var diagnostic = "PGhugX startup\nWebView: " + (version ? version[1] : "unknown") + "\nError: " + firstFailure.kind;
           if (firstFailure.file) diagnostic += "\nAsset: " + firstFailure.file;
           if (firstFailure.line) diagnostic += "\nPosition: " + firstFailure.line + ":" + firstFailure.column;
           var detail = document.createElement("pre");

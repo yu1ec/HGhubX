@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-const REPO: &str = "zxsos/HGhubX";
+const REPO: &str = "yu1ec/HGhubX";
 const TV_APK_PREFIX: &str = "hghubx-tv-update";
 const TV_APK_PART: &str = "hghubx-tv-update.apk.part";
 const MAX_APK_BYTES: u64 = 200 * 1024 * 1024;
@@ -146,7 +146,7 @@ fn stable_version(version: &str) -> bool {
 }
 
 fn standard_version(version: &str) -> bool {
-    match version.split_once("+hg.") {
+    match version.split_once("+pg.").or_else(|| version.split_once("+hg.")) {
         Some((base, build)) => {
             stable_version(base)
                 && !build.is_empty()
@@ -154,6 +154,24 @@ fn standard_version(version: &str) -> bool {
                 && build.parse::<u64>().is_ok()
         }
         None => stable_version(version),
+    }
+}
+
+fn fork_build_tag(tag: &str) -> bool {
+    tag.contains("+pg.") || tag.contains("+hg.")
+}
+
+fn strip_release_prefix(tag: &str) -> &str {
+    tag.trim()
+        .trim_start_matches("tv-")
+        .trim_start_matches(['v', 'V'])
+}
+
+fn compare_release_version(tag: &str) -> String {
+    if fork_build_tag(tag) {
+        strip_release_prefix(tag).to_string()
+    } else {
+        release_version(tag)
     }
 }
 
@@ -262,10 +280,11 @@ where
             Some((score, name.to_string(), url.to_string(), size, sha256))
         })
         .max_by_key(|(score, _, _, _, _)| *score);
-    let cmp_target = if tag.contains("+hg.") { &tag } else { &latest };
+    let cmp_owned = compare_release_version(&tag);
+    let cmp_target = if fork_build_tag(&tag) { cmp_owned.as_str() } else { latest.as_str() };
     let mut payload = json!({
         "current": current,
-        "latest": tag.strip_prefix('v').filter(|version| version.contains("+hg.")).unwrap_or(&latest),
+        "latest": if fork_build_tag(&tag) { cmp_owned.as_str() } else { latest.as_str() },
         "tag": tag,
         "has_update": !latest.is_empty() && is_newer(cmp_target, current),
         "asset": asset.map(|(_, name, url, size, sha256)| json!({
@@ -352,7 +371,13 @@ fn is_tv_release(v: &Value) -> bool {
 async fn check_tv(current_override: Option<&str>) -> Result<Value, String> {
     let default_ver = option_env!("HGHUBX_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     let current = current_override
-        .map(version_in)
+        .map(|value| {
+            if fork_build_tag(value) {
+                strip_release_prefix(value).to_string()
+            } else {
+                version_in(value)
+            }
+        })
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_ver.to_string());
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
@@ -389,7 +414,7 @@ async fn check_tv(current_override: Option<&str>) -> Result<Value, String> {
         if !is_tv_release(&item) {
             continue;
         }
-        let ver = release_version(item.get("tag_name").and_then(Value::as_str).unwrap_or(""));
+        let ver = compare_release_version(item.get("tag_name").and_then(Value::as_str).unwrap_or(""));
         if ver.is_empty() {
             continue;
         }
@@ -544,7 +569,7 @@ fn validate_tv_apk_url(raw: &str) -> Result<url::Url, String> {
         .map(|s| s.collect())
         .unwrap_or_default();
     if segments.len() != 6
-        || segments[0] != "zxsos"
+        || segments[0] != "yu1ec"
         || segments[1] != "HGhubX"
         || segments[2] != "releases"
         || segments[3] != "download"

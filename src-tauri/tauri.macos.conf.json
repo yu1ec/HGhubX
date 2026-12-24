@@ -5,7 +5,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "HGhubX",
+        "title": "PGhugX",
         "width": 1200,
         "height": 780,
         "minWidth": 900,
@@ -25,7 +25,7 @@
     "fileAssociations": [
       {
         "ext": ["json"],
-        "name": "HGhubX JSON Source",
+        "name": "PGhugX JSON Source",
         "contentTypes": ["public.json"],
         "mimeType": "application/json",
         "role": "Viewer",
@@ -33,13 +33,13 @@
       },
       {
         "ext": ["hgsrc"],
-        "name": "HGhubX Source",
-        "description": "HGhubX Source",
+        "name": "PGhugX Source",
+        "description": "PGhugX Source",
         "mimeType": "application/json",
         "role": "Viewer",
         "rank": "Owner",
         "exportedType": {
-          "identifier": "com.hghubx.source",
+          "identifier": "com.pghugx.source",
           "conformsTo": ["public.json", "public.plain-text"]
         }
       }

@@ -1,12 +1,12 @@
 //! Rate-limit fallback for GitHub Releases when `api.github.com` returns HTTP 403/429
 //! (e.g. shared proxy/VPN exit IPs exhausting the 60 req/hr unauthenticated API quota).
 //!
-//! Only contacts official `https://github.com/zxsos/HGhubX/...` endpoints and strictly
+//! Only contacts official `https://github.com/yu1ec/HGhubX/...` endpoints and strictly
 //! restricts CDN redirects to `release-assets.githubusercontent.com` and
 //! `objects.githubusercontent.com` via the shared DNS-pinned client.
 
 use super::{
-    is_newer, parse_sha256_digest, release_version, safe_release_segment, stable_version,
+    is_newer, parse_sha256_digest, release_version, safe_release_segment,
     standard_version, MAX_APK_BYTES, REPO,
 };
 use serde_json::{json, Value};
@@ -419,11 +419,11 @@ async fn resolve_latest_standard_tag() -> Result<Option<String>, String> {
         .path_segments()
         .map(|parts| parts.collect())
         .unwrap_or_default();
-    if segments == ["zxsos", "HGhubX", "releases"] {
+    if segments == ["yu1ec", "HGhubX", "releases"] {
         return Ok(None);
     }
     if segments.len() != 5
-        || segments[0] != "zxsos"
+        || segments[0] != "yu1ec"
         || segments[1] != "HGhubX"
         || segments[2] != "releases"
         || segments[3] != "tag"
@@ -547,10 +547,14 @@ where
         let Some(ver_part) = entry.tag.strip_prefix("tv-v") else {
             continue;
         };
-        if !stable_version(ver_part) {
+        if !standard_version(ver_part) {
             continue;
         }
-        let ver = release_version(&entry.tag);
+        let ver = if entry.tag.contains("+pg.") || entry.tag.contains("+hg.") {
+            entry.tag.trim_start_matches("tv-").trim_start_matches(['v', 'V']).to_string()
+        } else {
+            release_version(&entry.tag)
+        };
         if ver.is_empty() {
             continue;
         }

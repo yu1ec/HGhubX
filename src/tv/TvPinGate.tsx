@@ -304,7 +304,7 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
         <div className="tv-pin-brand">
           <Logo size={34} />
           <div>
-            <h1>HGhubX <small>TV</small></h1>
+            <h1>PGhugX <small>TV</small></h1>
           </div>
         </div>
         <TvPinPad

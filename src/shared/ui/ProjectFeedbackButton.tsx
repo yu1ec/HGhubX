@@ -6,7 +6,7 @@ import { IChevR, IInfo, ISendF } from "./icons";
 import { Button } from "./ios/controls";
 
 const FEEDBACK_URLS = {
-  issues: "https://github.com/zxsos/HGhubX/issues",
+  issues: "https://github.com/yu1ec/HGhubX/issues",
   telegram: "https://t.me/HGhubX",
 } as const;
 

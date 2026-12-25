@@ -38,3 +38,15 @@ AGENTS.local.md
 
 # Built by scripts/fetch-ffmpeg.mjs
 src-tauri/bin/
+
+# 仓库根目录本地打包产物与签名 sidecar
+/*.apk
+/*.apk.idsig
+/*.hap
+
+# 本机开发辅助（硬编码 mise 路径，非仓库契约）
+scripts/pnpm-native
+scripts/pnpm-native.sh
+
+# 误放在仓库内的本地主目录镜像，勿跟踪
+ecareyu/

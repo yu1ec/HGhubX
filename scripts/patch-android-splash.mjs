@@ -30,7 +30,17 @@ if (!existsSync(res)) {
 
 // 与 src/styles/launch.css 的 --launch-bg、index.html 首帧背景一致
 const BRAND = "#071218";
-const THEME = "Theme.hghubx";
+const bundleId = String(
+  JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8")).identifier ?? "com.hghubx.app",
+);
+const appSlug = bundleId.split(".")[1] ?? "hghubx";
+const THEME = `Theme.${appSlug}`;
+const THEME_RE = THEME.replace(/\./g, "\\.");
+const themeStyleOpenRe = new RegExp(`<style\\b[^>]*\\sname\\s*=\\s*["']${THEME_RE}["'][^>]*>`, "g");
+const themeStyleBlockRe = new RegExp(
+  `(<style\\b[^>]*\\sname\\s*=\\s*["']${THEME_RE}["'][^>]*>)([\\s\\S]*?)(<\\/style\\s*>)`,
+  "g",
+);
 const valuesDir = join(res, "values");
 const colorsPath = join(valuesDir, "colors.xml");
 const pending = new Map();
@@ -72,8 +82,8 @@ for (const directory of directories) {
   for (const path of files) {
     const original = readFileSync(path, "utf8");
     let xml = original;
-    const themeOpenings = matches(xml, /<style\b[^>]*\sname\s*=\s*["']Theme\.hghubx["'][^>]*>/g);
-    const themes = matches(xml, /(<style\b[^>]*\sname\s*=\s*["']Theme\.hghubx["'][^>]*>)([\s\S]*?)(<\/style\s*>)/g);
+    const themeOpenings = matches(xml, themeStyleOpenRe);
+    const themes = matches(xml, themeStyleBlockRe);
     if (themes.length !== themeOpenings.length) fail(path, `${THEME} 缺少结束标签`);
     directoryThemes += themes.length;
     if (directoryThemes > 1) fail(path, `${directory} 重复定义 ${THEME}`);
@@ -132,7 +142,7 @@ console.log(`[splash] Android ${themeCount} 个主题背景已对齐 → ${BRAND
 const verifyThemePath = join(valuesDir, "browser_verify_theme.xml");
 const verifyThemeXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.hghubx.BrowserVerify" parent="Theme.hghubx">
+    <style name="${THEME}.BrowserVerify" parent="${THEME}">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:colorBackgroundCacheHint">@null</item>
@@ -397,7 +407,7 @@ if (existsSync(manifestPath)) {
       '    android:exported="false"',
       '    android:process=":source_browser_fetch"',
       '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-      '    android:theme="@style/Theme.hghubx.BrowserVerify" />',
+      `    android:theme="@style/${THEME}.BrowserVerify" />`,
     ];
     const legacyFetchActivities = [
       [
@@ -406,7 +416,7 @@ if (existsSync(manifestPath)) {
         '    android:exported="false"',
         '    android:process=":source_browser"',
         '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-        '    android:theme="@style/Theme.hghubx" />',
+        `    android:theme="@style/${THEME}" />`,
       ],
       [
         '<activity',
@@ -414,7 +424,7 @@ if (existsSync(manifestPath)) {
         '    android:exported="false"',
         '    android:process=":source_browser_fetch"',
         '    android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"',
-        '    android:theme="@style/Theme.hghubx" />',
+        `    android:theme="@style/${THEME}" />`,
       ],
     ];
     const existingFetchActivity = matches(

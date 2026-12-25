@@ -6,7 +6,7 @@ import { tr, trDynamic } from "../../shared/i18n";
 import { Button } from "../../shared/ui/ios/controls";
 import { IClose } from "../../shared/ui/icons";
 import { useToast } from "../../shared/model/store";
-import { downloadTaskForVideo, downloadTaskPercent, startDownloadTask, useDownloadTasks } from "./downloadTasks";
+import { downloadTaskAnyForVideo, downloadTaskPercent, startDownloadTask, useDownloadTasks } from "./downloadTasks";
 
 function DownloadProgressBar({ percent, label }: { percent: number | null; label: string }) {
   return (
@@ -23,7 +23,7 @@ export function DownloadPanel({ videoId, title, episodes, onClose }: {
 }) {
   const toast = useToast();
   const tasks = useDownloadTasks();
-  const task = downloadTaskForVideo(videoId) ?? tasks.find((item) => item.videoId === videoId) ?? null;
+  const task = downloadTaskAnyForVideo(videoId) ?? tasks.find((item) => item.videoId === videoId) ?? null;
   const busy = Boolean(task?.running);
   const [entry, setEntry] = useState<VideoDownloads | null>(null);
   const [ffmpeg, setFfmpeg] = useState<string | null | undefined>(undefined);
@@ -103,7 +103,7 @@ export function DownloadPanel({ videoId, title, episodes, onClose }: {
           <div className="text-[12px] text-mut tabular-nums mb-1">
             {progressLabel}{percent != null ? ` ${percent.toFixed(0)}%` : ""}
           </div>
-          {busy && <DownloadProgressBar percent={percent} label={tr("download.progressLabel")} />}
+          <DownloadProgressBar percent={percent} label={tr("download.progressLabel")} />
           {!busy && (
             <Button onClick={() => void run(task.kind, task.eps, true)}
               className="mt-2 text-[12px] text-primary pressable">{tr("download.resume")}</Button>

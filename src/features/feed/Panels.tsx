@@ -12,8 +12,9 @@ import { copyText } from "../../shared/lib/clipboard";
 import { Avatar, Empty } from "../../shared/ui/ui";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IClose, IComment, IHeart, ISendF } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
-import { DownloadPanel } from "../download/DownloadPanel";
+import { tr, trDynamic } from "../../shared/i18n";
+import { DownloadPanel, DownloadProgressBar } from "../download/DownloadPanel";
+import { downloadTaskAnyForVideo, downloadTaskPercent, isDownloadPanelOpen, setDownloadPanelOpen, useDownloadTasks } from "../download/downloadTasks";
 
 const EPISODE_CHUNK_SIZE = 50;
 
@@ -25,9 +26,28 @@ export function EpisodesPanel({ videoId, seasonPicker, title = "", episodes, cur
   bare?: boolean;
 }) {
   const [asc, setAsc] = useState(true);
-  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [downloadOpen, setDownloadOpenState] = useState(() => isDownloadPanelOpen(videoId));
+  const setDownloadOpen = (open: boolean) => {
+    setDownloadPanelOpen(videoId, open);
+    setDownloadOpenState(open);
+  };
+  const tasks = useDownloadTasks();
+  const downloadTask = downloadTaskAnyForVideo(videoId) ?? tasks.find((item) => item.videoId === videoId) ?? null;
+  const downloadPercent = downloadTask ? downloadTaskPercent(downloadTask) : null;
+  const downloadProgress = downloadTask?.progress ?? null;
+  const downloadProgressLabel = !downloadTask
+    ? ""
+    : !downloadTask.running
+      ? (downloadTask.kind === "download" ? tr("download.pausedEp", downloadProgress?.ep ?? downloadTask.eps[0] ?? 0) : tr("download.paused"))
+      : downloadProgress?.phase === "merge" || downloadTask.kind !== "download"
+        ? tr("download.merging")
+        : tr("download.downloadingEp", downloadProgress?.ep ?? downloadTask.eps[0] ?? 0);
   const gridRef = useRef<HTMLDivElement>(null);
   const chunkBarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setDownloadOpenState(isDownloadPanelOpen(videoId));
+  }, [videoId]);
 
   const chunks = useMemo(() => {
     if (episodes.length <= EPISODE_CHUNK_SIZE) return null;
@@ -104,6 +124,15 @@ export function EpisodesPanel({ videoId, seasonPicker, title = "", episodes, cur
             <IClose size={15} />
           </Button>
         </div>
+      )}
+      {downloadTask && (
+        <Button onClick={() => setDownloadOpen(true)} className="shrink-0 mx-4 mb-2 text-left pressable">
+          <div className="text-[12px] text-mut tabular-nums mb-1">
+            {downloadProgressLabel}{downloadPercent != null ? ` ${downloadPercent.toFixed(0)}%` : ""}
+          </div>
+          <DownloadProgressBar percent={downloadPercent} label={tr("download.progressLabel")} />
+          {downloadTask.error && <div className="mt-1 text-[12px] text-red-500">{trDynamic(downloadTask.error)}</div>}
+        </Button>
       )}
       {displayChunks && (
         <div ref={chunkBarRef} role="group" aria-label={tr("feed.episodeRanges")}

@@ -605,8 +605,93 @@ pub fn download_ffmpeg(app: AppHandle) -> Result<Option<String>, String> {
     Ok(Some(version))
 }
 
+fn looks_like_direct_media_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    path.ends_with(".mp4") || path.ends_with(".m4v") || path.ends_with(".webm")
+        || path.ends_with(".mov") || path.ends_with(".ogv")
+}
+
+fn looks_like_hls_url(url: &str) -> bool {
+    crate::media_referer::is_inline_playlist_url(url)
+        || url.contains(".m3u8")
+        || url.contains(".m3u")
+}
+
+fn file_prefix(path: &Path, n: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; n];
+    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new(); };
+    let Ok(read) = file.read(&mut buf) else { return Vec::new(); };
+    buf.truncate(read);
+    buf
+}
+
+fn looks_like_mp4_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 8 && matches!(&bytes[4..8], b"ftyp" | b"styp" | b"moof" | b"moov" | b"sidx" | b"free" | b"mdat")
+}
+
+fn looks_like_mpeg_ts(bytes: &[u8]) -> bool {
+    if bytes.len() < 376 || bytes[0] != 0x47 {
+        return false;
+    }
+    let packets = (bytes.len() / 188).min(5);
+    (1..packets).all(|index| bytes[index * 188] == 0x47)
+}
+
+fn looks_like_plain_hls_part(bytes: &[u8]) -> bool {
+    looks_like_mpeg_ts(bytes) || looks_like_mp4_bytes(bytes)
+}
+
+fn parts_look_like_fmp4(parts: &[PathBuf]) -> bool {
+    parts.iter().any(|path| {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("init_"))
+            || looks_like_mp4_bytes(&file_prefix(path, 12))
+    })
+}
+
+fn concat_part_files(parts: &[PathBuf], output: &Path) -> Result<(), String> {
+    let mut out = std::fs::File::create(output).map_err(|e| e.to_string())?;
+    for part in parts {
+        let mut input = std::fs::File::open(part).map_err(|e| e.to_string())?;
+        std::io::copy(&mut input, &mut out).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn remux_copy(ffmpeg: &Path, input: &Path, output: &Path) -> Result<(), String> {
+    let status = ffmpeg_command(ffmpeg)
+        .args(["-y", "-i"])
+        .arg(input)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(output)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() || !output.is_file() {
+        return Err(i18n_err::key("error.downloadMergeFailed"));
+    }
+    Ok(())
+}
+
+fn assemble_hls_episode(ffmpeg: &Path, parts: &[PathBuf], dest: &Path, progress: &Channel<DownloadProgress>) -> Result<(), String> {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let fmp4 = parts_look_like_fmp4(parts);
+    let joined = parent.join(if fmp4 { "joined.mp4" } else { "joined.ts" });
+    let result = if fmp4 {
+        concat_part_files(parts, &joined).and_then(|_| remux_copy(ffmpeg, &joined, dest))
+    } else {
+        match run_ffmpeg_concat(ffmpeg, parts, dest, progress) {
+            Ok(()) => Ok(()),
+            Err(_) => concat_part_files(parts, &joined).and_then(|_| remux_copy(ffmpeg, &joined, dest)),
+        }
+    };
+    let _ = std::fs::remove_file(&joined);
+    result
+}
+
 fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, progress: &Channel<DownloadProgress>) -> Result<(), String> {
-    let list = std::env::temp_dir().join(format!("pghugx-concat-{}-{}.txt", std::process::id(), now()));
+    let list_dir = inputs.first().and_then(|path| path.parent()).map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    let list = list_dir.join(format!("pghugx-concat-{}-{}.txt", std::process::id(), now()));
     let mut body = String::new();
     for p in inputs {
         body.push_str(&format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''")));
@@ -740,6 +825,18 @@ fn run_ffmpeg_merge_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, pro
 
 // ---------- HTTP（走共享 DNS 固定 + 代理路由） ----------
 
+async fn get_download_bytes(url: &str, headers: &serde_json::Map<String, Value>) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = crate::media_referer::resolve_inline_key(url) {
+        return Ok(bytes.as_ref().clone());
+    }
+    if crate::media_referer::is_inline_playlist_url(url) {
+        let (text, _) = crate::media_referer::resolve_inline_playlist(url)
+            .ok_or_else(|| i18n_err::key("error.downloadNoPlayUrl"))?;
+        return Ok(text.as_bytes().to_vec());
+    }
+    get_bytes(url, headers).await
+}
+
 async fn get_bytes(url: &str, headers: &serde_json::Map<String, Value>) -> Result<Vec<u8>, String> {
     let (_, client) = crate::net::client_for_dns(url, false).await?;
     let mut req = client.get(url);
@@ -807,10 +904,25 @@ fn resolve_uri(base: &str, uri: &str) -> String {
 }
 
 fn parse_attr(line: &str, key: &str) -> Option<String> {
-    line.split(',').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        if k.trim() == key { Some(v.trim().trim_matches('"').to_string()) } else { None }
-    })
+    let rest = line.split_once(':').map(|(_, rest)| rest).unwrap_or(line);
+    let mut quoted = false;
+    let mut start = 0usize;
+    let mut attrs = Vec::new();
+    for (i, ch) in rest.char_indices() {
+        if ch == '"' { quoted = !quoted; }
+        if ch == ',' && !quoted {
+            attrs.push(&rest[start..i]);
+            start = i + 1;
+        }
+    }
+    attrs.push(&rest[start..]);
+    for attr in attrs {
+        let Some((name, value)) = attr.split_once('=') else { continue; };
+        if name.trim().eq_ignore_ascii_case(key) {
+            return Some(value.trim().trim_matches('"').to_string());
+        }
+    }
+    None
 }
 
 fn decrypt_aes128_cbc(data: &mut Vec<u8>, key: &[u8], iv: &[u8; 16]) {
@@ -889,9 +1001,15 @@ async fn clear_local_episode(state: &Api, video_id: i64, ep: u32, path: &Path) -
     write_decrypted_mp4(path, plan.as_ref()).await
 }
 
-async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<String, String> {
-    let bytes = apply_playlist_decrypt(get_bytes(url, headers).await?, plan).await?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<(String, String), String> {
+    if crate::media_referer::is_inline_playlist_url(url) {
+        let (text, base) = crate::media_referer::resolve_inline_playlist(url)
+            .ok_or_else(|| i18n_err::key("error.downloadNoPlayUrl"))?;
+        let base = base.filter(|value| !value.is_empty()).unwrap_or_else(|| url.to_string());
+        return Ok((text.as_str().to_string(), base));
+    }
+    let bytes = apply_playlist_decrypt(get_download_bytes(url, headers).await?, plan).await?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), url.to_string()))
 }
 
 async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts_dir: &Path, ep: u32, progress: &Channel<DownloadProgress>, plan: Option<&Arc<StreamDecryptPlan>>, resume: bool) -> Result<Vec<PathBuf>, String> {
@@ -899,7 +1017,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         let _ = std::fs::remove_dir_all(parts_dir);
     }
     std::fs::create_dir_all(parts_dir).map_err(|e| e.to_string())?;
-    let text = fetch_playlist(url, headers, plan).await?;
+    let (text, playlist_base) = fetch_playlist(url, headers, plan).await?;
     // 主清单：选最高分辨率变体
     let mut variant: Option<(u32, String)> = None;
     let mut lines = text.lines().peekable();
@@ -912,7 +1030,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
             if let Some(next) = lines.peek().cloned() {
                 if !next.starts_with('#') {
                     if variant.as_ref().map(|(a, _)| area > *a).unwrap_or(true) {
-                        variant = Some((area, resolve_uri(url, next.trim())));
+                        variant = Some((area, resolve_uri(&playlist_base, next.trim())));
                     }
                     lines.next();
                 }
@@ -920,7 +1038,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         }
     }
     let playlist_url = variant.map(|(_, u)| u).unwrap_or_else(|| url.to_string());
-    let text = fetch_playlist(&playlist_url, headers, plan).await?;
+    let (text, media_base) = fetch_playlist(&playlist_url, headers, plan).await?;
 
     let mut key: Option<Vec<u8>> = None;
     let mut iv: Option<[u8; 16]> = None;
@@ -932,9 +1050,12 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
             seq = line.trim_start_matches("#EXT-X-MEDIA-SEQUENCE:").parse().unwrap_or(0);
         } else if line.starts_with("#EXT-X-KEY:") {
             let method = parse_attr(line, "METHOD").unwrap_or_default();
-            if method == "AES-128" {
+            if method.eq_ignore_ascii_case("NONE") {
+                key = None;
+                iv = None;
+            } else if method.eq_ignore_ascii_case("AES-128") {
                 if let Some(uri) = parse_attr(line, "URI") {
-                    key = Some(get_bytes(&resolve_uri(&playlist_url, &uri), headers).await?);
+                    key = Some(get_download_bytes(&resolve_uri(&media_base, &uri), headers).await?);
                 }
                 iv = parse_attr(line, "IV").and_then(|v| {
                     let hex = v.trim_start_matches("0x");
@@ -947,14 +1068,27 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
             }
         } else if line.starts_with("#EXT-X-MAP:") {
             if let Some(uri) = parse_attr(line, "URI") {
-                parts.push((true, resolve_uri(&playlist_url, &uri), key.clone(), iv, seq));
+                parts.push((true, resolve_uri(&media_base, &uri), key.clone(), iv, seq));
             }
         } else if !line.is_empty() && !line.starts_with('#') {
-            parts.push((false, resolve_uri(&playlist_url, line), key.clone(), iv, seq));
+            parts.push((false, resolve_uri(&media_base, line), key.clone(), iv, seq));
             seq += 1;
         }
     }
     if parts.is_empty() { return Err(i18n_err::key("error.downloadNoSegments")); }
+    let mut resume_parts = resume;
+    if resume_parts && parts.iter().any(|(is_map, _, _, _, _)| *is_map) {
+        let has_init = std::fs::read_dir(parts_dir).ok().is_some_and(|entries| {
+            entries.filter_map(|entry| entry.ok()).any(|entry| {
+                entry.file_name().to_str().is_some_and(|name| name.starts_with("init_"))
+            })
+        });
+        if !has_init {
+            let _ = std::fs::remove_dir_all(parts_dir);
+            std::fs::create_dir_all(parts_dir).map_err(|e| e.to_string())?;
+            resume_parts = false;
+        }
+    }
     let total = parts.len() as u32;
     let _ = progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done: 0, total, percent: Some(0.0) });
     let mut out: Vec<PathBuf> = Vec::new();
@@ -964,27 +1098,27 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         } else {
             parts_dir.join(format!("seg_{idx:04}.ts"))
         };
-        if resume && p.is_file() && std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
-            out.push(p);
-            let done = (idx as u32) + 1;
-            let _ = progress.send(DownloadProgress {
-                phase: "episode", ep: Some(ep), done, total,
-                percent: Some(done as f64 / total as f64 * 100.0),
-            });
-            continue;
+        if resume_parts && p.is_file() && std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
+            if looks_like_plain_hls_part(&file_prefix(&p, 188 * 5)) {
+                out.push(p);
+                let done = (idx as u32) + 1;
+                let _ = progress.send(DownloadProgress {
+                    phase: "episode", ep: Some(ep), done, total,
+                    percent: Some(done as f64 / total as f64 * 100.0),
+                });
+                continue;
+            }
         }
-        let mut bytes = get_bytes(&uri, headers).await?;
-        if is_map {
-            if let (Some(k), Some(ivv)) = (&part_key, part_iv) {
+        let mut bytes = get_download_bytes(&uri, headers).await?;
+        if !looks_like_plain_hls_part(&bytes) {
+            if let Some(k) = &part_key {
+                let ivv = part_iv.unwrap_or_else(|| {
+                    let mut b = [0u8; 16];
+                    b[8..].copy_from_slice(&part_seq.to_be_bytes());
+                    b
+                });
                 decrypt_aes128_cbc(&mut bytes, k, &ivv);
             }
-        } else if let Some(k) = &part_key {
-            let ivv = part_iv.unwrap_or_else(|| {
-                let mut b = [0u8; 16];
-                b[8..].copy_from_slice(&part_seq.to_be_bytes());
-                b
-            });
-            decrypt_aes128_cbc(&mut bytes, k, &ivv);
         }
         bytes = apply_segment_decrypt(bytes, plan).await?;
         std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
@@ -1063,9 +1197,9 @@ async fn download_one_episode(
     let (url, headers, plan) = resolve_play(state, video_id, ep, quality_id).await?;
     let dest = dir.join(format!("ep_{ep}.mp4"));
     let _ = on_progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done, total, percent: Some(0.0) });
-    if url.contains(".m3u8") || url.contains(".m3u") {
+    if looks_like_hls_url(&url) || !looks_like_direct_media_url(&url) {
         let parts = download_hls(&url, &headers, &dir.join(format!("parts_{ep}")), ep, on_progress, plan.as_ref(), resume).await?;
-        run_ffmpeg_concat(ffmpeg, &parts, &dest, on_progress)?;
+        assemble_hls_episode(ffmpeg, &parts, &dest, on_progress)?;
         let _ = std::fs::remove_dir_all(dir.join(format!("parts_{ep}")));
     } else {
         stream_to_file(&url, &headers, &dest, ep, on_progress, resume).await?;

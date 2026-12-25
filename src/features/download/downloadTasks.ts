@@ -134,6 +134,21 @@ export function downloadTaskForVideo(videoId: number) {
   return tasks.find((task) => task.videoId === videoId && task.running) ?? null;
 }
 
+export function downloadTaskAnyForVideo(videoId: number) {
+  return downloadTaskForVideo(videoId) ?? tasks.find((task) => task.videoId === videoId) ?? null;
+}
+
+const openDownloadPanels = new Set<number>();
+
+export function isDownloadPanelOpen(videoId: number) {
+  return openDownloadPanels.has(videoId);
+}
+
+export function setDownloadPanelOpen(videoId: number, open: boolean) {
+  if (open) openDownloadPanels.add(videoId);
+  else openDownloadPanels.delete(videoId);
+}
+
 export async function dismissDownloadTask(id: string) {
   tasks = tasks.filter((task) => task.id !== id);
   emit();

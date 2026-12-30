@@ -288,3 +288,4 @@
 1. 在对应子系统页确认这是当前行为变化，不是提案。
 2. 先验证旧代码可复现（新增常驻回归测试须先经维护者同意，见 `AGENTS.md` 不变量 11），并在本表新增一行。
 3. 来源列写真实 commit/PR 或代码路径；不确定的写“待核实”，不要猜编号。
+| 2026-12-30 | 合并截断与 Android 临时目录 | ffmpeg concat 读不到后续输入时仍返回成功，成片缺集；Android 上各集帧率有细微差异时统一封装无法创建临时目录 | concat demuxer 把后续输入错误当作结束；`std::env::temp_dir()` 在 Android 指向应用不可写的 `/data/local/tmp` | 删除单集前核对成片时长与输入总时长；合并临时文件放在应用下载目录 | [`src-tauri/src/download/mod.rs`](../src-tauri/src/download/mod.rs)；真机以应用身份复现；常驻回归待核实 |

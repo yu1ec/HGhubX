@@ -86,6 +86,17 @@ pub struct DownloadTaskRecord {
     pub error: String,
     pub ep: Option<u32>,
     pub percent: Option<f64>,
+    /// 下载库一键任务的后续步骤：下载完成后合并，可选清理单集
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<DownloadFollowUp>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadFollowUp {
+    pub cleanup: bool,
+    pub require_merged: bool,
+    pub source_id: Option<String>,
 }
 
 type Index = BTreeMap<i64, VideoDownloads>;
@@ -413,6 +424,7 @@ fn ensure_paused_download_task(tasks: &mut Vec<DownloadTaskRecord>, video_id: i6
         error: String::new(),
         ep: eps.first().copied(),
         percent: None,
+        follow_up: None,
     });
 }
 
@@ -801,11 +813,36 @@ fn normalize_merge_input(ffmpeg: &Path, input: &Path, output: &Path) -> Result<(
     Ok(())
 }
 
-fn run_ffmpeg_merge_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, progress: &Channel<DownloadProgress>) -> Result<(), String> {
+/// 读取含视频流的文件时长（秒）。
+fn probe_duration(ffmpeg: &Path, input: &Path) -> Option<f64> {
+    let text = ffmpeg_input_stderr(ffmpeg, input).ok()?;
+    if !text.contains("Video:") { return None; }
+    let raw = text.split("Duration: ").nth(1)?.split(',').next()?.trim();
+    let mut parts = raw.split(':').map(|part| part.parse::<f64>().ok());
+    let secs = parts.next()?? * 3600.0 + parts.next()?? * 60.0 + parts.next()??;
+    (secs > 0.0).then_some(secs)
+}
+
+/// concat 中途读坏后续输入时仍可能返回成功，删除单集前必须核对成片时长。
+fn verify_merged_duration(ffmpeg: &Path, inputs: &[PathBuf], output: &Path) -> Result<(), String> {
+    let failed = || i18n_err::key("error.downloadMergeVerifyFailed");
+    if !mp4_complete_plain(output) { return Err(failed()); }
+    let actual = probe_duration(ffmpeg, output).ok_or_else(failed)?;
+    let durations = inputs.iter().map(|input| probe_duration(ffmpeg, input)).collect::<Option<Vec<f64>>>().ok_or_else(failed)?;
+    let expected: f64 = durations.iter().sum();
+    let shortest = durations.iter().copied().fold(f64::INFINITY, f64::min);
+    // 容差小于最短一段，丢掉任何一集都能发现。
+    let tolerance = (1.0 + 0.1 * inputs.len() as f64).min(shortest * 0.5).max(0.5);
+    if actual + tolerance < expected { return Err(failed()); }
+    Ok(())
+}
+
+fn run_ffmpeg_merge_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, work_dir: &Path, progress: &Channel<DownloadProgress>) -> Result<(), String> {
     if inputs.len() < 2 || merge_inputs_copy_compatible(ffmpeg, inputs) {
         return run_ffmpeg_concat(ffmpeg, inputs, output, progress);
     }
-    let tmp = std::env::temp_dir().join(format!("pghugx-merge-norm-{}-{}", std::process::id(), now()));
+    // Android 应用进程的系统临时目录不可写，临时文件放在应用下载目录。
+    let tmp = work_dir.join(format!("pghugx-merge-norm-{}-{}", std::process::id(), now()));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let mut normalized = Vec::with_capacity(inputs.len());
     let result = (|| {
@@ -1364,8 +1401,14 @@ async fn download_episode_with_retry(
 #[tauri::command]
 pub async fn download_episodes(
     state: State<'_, Api>, app: AppHandle, video_id: i64, title: String,
-    eps: Vec<u32>, quality_id: Option<String>, resume: Option<bool>, on_progress: Channel<DownloadProgress>,
+    eps: Vec<u32>, quality_id: Option<String>, resume: Option<bool>, source_id: Option<String>, on_progress: Channel<DownloadProgress>,
 ) -> Result<Vec<EpisodeDownload>, String> {
+    let source_id = source_id.filter(|id| !id.is_empty());
+    let check_source = || match &source_id {
+        Some(id) if *id != crate::source::active_source_id() => Err(i18n_err::key("error.downloadSourceMismatch")),
+        _ => Ok(()),
+    };
+    check_source()?;
     let ffmpeg = locate_ffmpeg(&app).ok_or_else(|| i18n_err::key("error.downloadFfmpegMissing"))?;
     let dir = root(&app)?.join(video_id.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1383,9 +1426,21 @@ pub async fn download_episodes(
                 }
             }
         }
+        check_source()?;
         let rec = download_episode_with_retry(
             &state, &ffmpeg, &dir, video_id, &title, ep, quality_id.as_deref(), done, total, resume, &app, &on_progress,
         ).await?;
+        if let Err(err) = check_source() {
+            // 下载途中切了视频源，这一集可能来自别的源。
+            clear_episode_partials(&dir, ep);
+            let mut index = load_index(&app)?;
+            if let Some(rec) = index.get_mut(&video_id).and_then(|video| video.episodes.get_mut(&ep)) {
+                rec.path.clear();
+                rec.size = 0;
+            }
+            save_index(&app, &index)?;
+            return Err(err);
+        }
         done += 1;
         results.push(rec);
     }
@@ -1444,13 +1499,30 @@ fn check_unmerged(e: &VideoDownloads, eps: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
-fn do_merge(app: &AppHandle, video_id: i64, title: &str, inputs: Vec<PathBuf>, eps: Vec<u32>, on_progress: &Channel<DownloadProgress>) -> Result<MergedFile, String> {
+fn do_merge(app: &AppHandle, video_id: i64, title: &str, inputs: Vec<PathBuf>, eps: Vec<u32>, verify: bool, on_progress: &Channel<DownloadProgress>) -> Result<MergedFile, String> {
     let ffmpeg = locate_ffmpeg(app).ok_or_else(|| i18n_err::key("error.downloadFfmpegMissing"))?;
     let custom = custom_merge_dir(app).is_some();
     let dir = merged_output_dir(app, video_id)?;
+    let work_dir = root(app)?.join(video_id.to_string());
+    std::fs::create_dir_all(&work_dir).map_err(|e| e.to_string())?;
     let id = format!("m{}", now());
-    let output = merged_output_path(&dir, title, &eps, video_id, custom);
-    run_ffmpeg_merge_concat(&ffmpeg, &inputs, &output, on_progress)?;
+    let mut output = merged_output_path(&dir, title, &eps, video_id, custom);
+    if verify {
+        if output.exists() {
+            let name = output.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+            output = unique_merged_dest(&dir, &name, video_id);
+        }
+        let tmp = dir.join(format!(".pghugx-merge-{video_id}.mp4"));
+        let result = run_ffmpeg_merge_concat(&ffmpeg, &inputs, &tmp, &work_dir, on_progress)
+            .and_then(|_| verify_merged_duration(&ffmpeg, &inputs, &tmp))
+            .and_then(|_| std::fs::rename(&tmp, &output).map_err(|e| e.to_string()));
+        if let Err(err) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    } else {
+        run_ffmpeg_merge_concat(&ffmpeg, &inputs, &output, &work_dir, on_progress)?;
+    }
     let size = std::fs::metadata(&output).map(|m| m.len()).map_err(|e| e.to_string())?;
     let merged = MergedFile { id: id.clone(), path: output.to_string_lossy().to_string(), eps: eps.clone(), size, created_at: now() };
     let mut index = load_index(app)?;
@@ -1482,7 +1554,7 @@ async fn clear_episode_paths(state: &Api, app: &AppHandle, video_id: i64, title:
 }
 
 #[tauri::command]
-pub async fn download_merge(state: State<'_, Api>, app: AppHandle, video_id: i64, title: String, eps: Vec<u32>, on_progress: Channel<DownloadProgress>) -> Result<MergedFile, String> {
+pub async fn download_merge(state: State<'_, Api>, app: AppHandle, video_id: i64, title: String, eps: Vec<u32>, verify: Option<bool>, on_progress: Channel<DownloadProgress>) -> Result<MergedFile, String> {
     if eps.is_empty() { return Err(i18n_err::key("error.downloadNoSelection")); }
     let mut index = load_index(&app)?;
     let e = entry(&mut index, video_id, &title);
@@ -1491,18 +1563,18 @@ pub async fn download_merge(state: State<'_, Api>, app: AppHandle, video_id: i64
     let mut inputs: Vec<PathBuf> = eps.iter().map(|ep| PathBuf::from(&e.episodes[ep].path)).collect();
     drop(index);
     clear_episode_paths(&state, &app, video_id, &title, &eps, &mut inputs).await?;
-    do_merge(&app, video_id, &title, inputs, eps, &on_progress)
+    do_merge(&app, video_id, &title, inputs, eps, verify.unwrap_or(false), &on_progress)
 }
 
 #[tauri::command]
-pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i64, title: String, new_eps: Vec<u32>, on_progress: Channel<DownloadProgress>) -> Result<MergedFile, String> {
+pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i64, title: String, new_eps: Vec<u32>, verify: Option<bool>, on_progress: Channel<DownloadProgress>) -> Result<MergedFile, String> {
     if new_eps.is_empty() { return Err(i18n_err::key("error.downloadNoSelection")); }
     let mut index = load_index(&app)?;
     let e = entry(&mut index, video_id, &title);
     prune_missing_merged(e);
     let Some(old) = e.merged.last().cloned() else {
         drop(index);
-        return download_merge(state, app, video_id, title, new_eps, on_progress).await;
+        return download_merge(state, app, video_id, title, new_eps, verify, on_progress).await;
     };
     check_unmerged(e, &new_eps)?;
     let all_eps: Vec<u32> = old.eps.iter().chain(new_eps.iter()).copied().collect();
@@ -1521,14 +1593,14 @@ pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i6
     } else {
         let mut new_paths: Vec<PathBuf> = fallback_inputs.iter().skip(1).cloned().collect();
         clear_episode_paths(&state, &app, video_id, &title, &new_eps, &mut new_paths).await?;
-        if mp4_has_cenc_boxes(&std::fs::read(&old.path).unwrap_or_default()) {
+        if mp4_moov_payload(Path::new(&old.path)).is_some_and(|moov| mp4_has_cenc_boxes(&moov)) {
             return Err(decrypt_failed());
         }
         let mut inputs = vec![PathBuf::from(&old.path)];
         inputs.extend(new_paths);
         inputs
     };
-    let merged = do_merge(&app, video_id, &title, inputs, all_eps, &on_progress)?;
+    let merged = do_merge(&app, video_id, &title, inputs, all_eps, verify.unwrap_or(false), &on_progress)?;
     // 成功后删除旧合并文件并清理索引中的旧记录
     let _ = std::fs::remove_file(&old.path);
     let mut index = load_index(&app)?;
@@ -1537,6 +1609,56 @@ pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i6
     }
     save_index(&app, &index)?;
     Ok(merged)
+}
+
+/// 删除已并入成片的单集文件，保留索引记录、合并标记与手动标记。
+#[tauri::command]
+pub async fn download_clean_merged(app: AppHandle, video_id: i64) -> Result<(), String> {
+    let ffmpeg = locate_ffmpeg(&app).ok_or_else(|| i18n_err::key("error.downloadFfmpegMissing"))?;
+    let mut index = load_index(&app)?;
+    let video = index.get_mut(&video_id).ok_or_else(|| i18n_err::key("error.downloadNoMergedFile"))?;
+    prune_missing_merged(video);
+    if video.merged.is_empty() { return Err(i18n_err::key("error.downloadNoMergedFile")); }
+    let mut targets = Vec::new();
+    for merged in &video.merged {
+        let owned: Vec<&EpisodeDownload> = merged.eps.iter()
+            .filter_map(|ep| video.episodes.get(ep))
+            .filter(|rec| !rec.path.is_empty() && rec.merged_into.as_deref() == Some(merged.id.as_str()))
+            .collect();
+        if owned.is_empty() { continue; }
+        let output = Path::new(&merged.path);
+        if !mp4_complete_plain(output) || probe_duration(&ffmpeg, output).is_none() {
+            return Err(i18n_err::key("error.downloadMergeVerifyFailed"));
+        }
+        let inputs: Vec<PathBuf> = owned.iter().map(|rec| PathBuf::from(&rec.path)).filter(|path| path.is_file()).collect();
+        // 旧版留下的密文单集对应的成片可能无法播放，此时单集是唯一可恢复的副本。
+        if inputs.iter().any(|path| mp4_moov_payload(path).is_some_and(|moov| mp4_has_cenc_boxes(&moov))) {
+            return Err(decrypt_failed());
+        }
+        if inputs.len() == merged.eps.len() {
+            verify_merged_duration(&ffmpeg, &inputs, output)?;
+        }
+        targets.extend(owned.iter().map(|rec| (rec.ep, rec.path.clone())));
+    }
+    let dir = root(&app)?.join(video_id.to_string());
+    let mut result = Ok(());
+    for (ep, path) in targets {
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                result = Err(i18n_err::key("error.downloadCleanFailed"));
+                continue;
+            }
+            _ => {}
+        }
+        clear_episode_partials(&dir, ep);
+        let _ = std::fs::remove_file(dir.join(format!("joined_{ep}.mp4")));
+        if let Some(rec) = video.episodes.get_mut(&ep) {
+            rec.path.clear();
+            rec.size = 0;
+        }
+    }
+    save_index(&app, &index)?;
+    result
 }
 
 #[tauri::command]

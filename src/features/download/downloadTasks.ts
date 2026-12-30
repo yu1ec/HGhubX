@@ -2,8 +2,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { api } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
-import { tr } from "../../shared/i18n";
-import type { DownloadProgress, DownloadTaskRecord } from "../../shared/api/types";
+import { N_, tr } from "../../shared/i18n";
+import type { DownloadFollowUp, DownloadProgress, DownloadTaskRecord } from "../../shared/api/types";
 
 type AndroidDownloadBridge = {
   setDownloadKeepAlive?: (active: boolean, title: string, text: string, channel: string) => void;
@@ -51,6 +51,7 @@ export type DownloadTask = {
   progress: DownloadProgress | null;
   error: string;
   running: boolean;
+  followUp: DownloadFollowUp | null;
 };
 
 let tasks: DownloadTask[] = [];
@@ -77,6 +78,7 @@ function recordOf(task: DownloadTask): DownloadTaskRecord {
     error: task.error,
     ep: task.progress?.ep ?? task.eps[0] ?? null,
     percent: task.progress?.percent ?? null,
+    followUp: task.followUp,
   };
 }
 
@@ -90,6 +92,7 @@ function fromRecord(record: DownloadTaskRecord): DownloadTask {
     eps: record.eps,
     error: record.error,
     running: false,
+    followUp: record.followUp ?? null,
     progress: percent == null && record.ep == null ? null : {
       phase: record.kind === "download" ? "episode" : "merge",
       ep: record.ep,
@@ -155,13 +158,57 @@ export async function dismissDownloadTask(id: string) {
   try { await api.downloadRemoveTask(id, true); } catch { /* 界面已移除，磁盘任务下次启动再清 */ }
 }
 
-export async function startDownloadTask(kind: DownloadTaskKind, videoId: number, title: string, eps: number[], resume = false) {
+async function withRetry(attempts: number, run: () => Promise<unknown>) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await run();
+      return;
+    } catch (e) {
+      if (attempt + 1 >= attempts) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+    }
+  }
+}
+
+/** 每次按最新索引计算待办，中断后续传不会重复下载或合并。 */
+async function runFollowUp(task: DownloadTask, followUp: DownloadFollowUp, channel: Channel<DownloadProgress>) {
+  const { videoId, eps } = task;
+  const title = task.title || String(videoId);
+  const pending = async () => {
+    const video = (await api.downloadList()).find((item) => item.videoId === videoId);
+    if (!video) throw new Error(N_("error.downloadLibraryUnreadable"));
+    if (followUp.requireMerged && !video.merged.length) throw new Error(N_("error.downloadNoMergedFile"));
+    return eps.filter((ep) => !video.episodes[ep]?.mergedInto);
+  };
+  const toDownload = await pending();
+  if (task.kind === "download" && toDownload.length) {
+    await withRetry(3, () => api.downloadEpisodes(videoId, title, toDownload, null, true, channel, followUp.sourceId));
+  }
+  const merging: DownloadTask = { ...task, kind: "append", progress: null };
+  tasks = tasks.map((item) => item.id === task.id ? merging : item);
+  emit();
+  await persistTask(merging);
+  await withRetry(2, async () => {
+    const toMerge = await pending();
+    if (!toMerge.length) return;
+    if (followUp.sourceId && (await api.sourceState()).activeSourceId !== followUp.sourceId) {
+      throw new Error(N_("error.downloadSourceMismatch"));
+    }
+    await api.downloadAppend(videoId, title, toMerge, channel, followUp.cleanup);
+  });
+  if (followUp.cleanup) await api.downloadCleanMerged(videoId);
+}
+
+export async function startDownloadTask(kind: DownloadTaskKind, videoId: number, title: string, eps: number[], resume = false, followUp?: DownloadFollowUp) {
   if (!eps.length) return;
   if (tasks.some((task) => task.videoId === videoId && task.running)) return;
   const existing = tasks.find((task) => task.videoId === videoId);
   const id = existing?.id ?? `${videoId}-${Date.now()}`;
   tasks = tasks.filter((task) => task.videoId !== videoId);
-  const next: DownloadTask = { id, videoId, title, kind, eps, progress: existing?.progress ?? null, error: "", running: true };
+  const next: DownloadTask = {
+    id, videoId, title, kind, eps, progress: existing?.progress ?? null, error: "", running: true,
+    followUp: followUp ?? (resume ? existing?.followUp ?? null : null),
+  };
   tasks = [...tasks, next];
   emit();
   retainDownloadKeepAlive();
@@ -170,6 +217,8 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
     const channel = new Channel<DownloadProgress>();
     let lastPersist = 0;
     channel.onmessage = (progress) => {
+      // 后续步骤的下载完成消息晚到时，不覆盖合并阶段。
+      if (next.followUp && progress.phase === "done") return;
       tasks = tasks.map((task) => task.id === id ? { ...task, progress } : task);
       emit();
       const now = Date.now();
@@ -181,7 +230,10 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
     };
     const attempts = kind === "download" ? 3 : 2;
     let lastError: unknown;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (next.followUp) {
+      try { await runFollowUp(next, next.followUp, channel); } catch (e) { lastError = e ?? new Error(); }
+    }
+    for (let attempt = 0; !next.followUp && attempt < attempts; attempt += 1) {
       try {
         if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume || attempt > 0, channel);
         else if (kind === "merge") await api.downloadMerge(videoId, title || String(videoId), eps, channel);

@@ -668,15 +668,16 @@ export const api = {
   cancelAndroidUpdate: () => invoke<void>("cancel_android_update"),
   downloadFfmpeg: () => invoke<string | null>("download_ffmpeg"),
   downloadList: () => invoke<VideoDownloads[]>("download_list"),
-  downloadEpisodes: (videoId: number, title: string, eps: number[], qualityId: string | null, resume: boolean, onProgress: Channel<DownloadProgress>) =>
-    invoke<EpisodeDownload[]>("download_episodes", { videoId, title, eps, qualityId, resume, onProgress }),
+  downloadEpisodes: (videoId: number, title: string, eps: number[], qualityId: string | null, resume: boolean, onProgress: Channel<DownloadProgress>, sourceId: string | null = null) =>
+    invoke<EpisodeDownload[]>("download_episodes", { videoId, title, eps, qualityId, resume, sourceId, onProgress }),
   downloadTasks: () => invoke<DownloadTaskRecord[]>("download_tasks"),
   downloadSaveTask: (task: DownloadTaskRecord) => invoke<void>("download_save_task", { task }),
   downloadRemoveTask: (id: string, dropPartials: boolean) => invoke<void>("download_remove_task", { id, dropPartials }),
-  downloadMerge: (videoId: number, title: string, eps: number[], onProgress: Channel<DownloadProgress>) =>
-    invoke<MergedFile>("download_merge", { videoId, title, eps, onProgress }),
-  downloadAppend: (videoId: number, title: string, newEps: number[], onProgress: Channel<DownloadProgress>) =>
-    invoke<MergedFile>("download_append", { videoId, title, newEps, onProgress }),
+  downloadMerge: (videoId: number, title: string, eps: number[], onProgress: Channel<DownloadProgress>, verify = false) =>
+    invoke<MergedFile>("download_merge", { videoId, title, eps, verify, onProgress }),
+  downloadAppend: (videoId: number, title: string, newEps: number[], onProgress: Channel<DownloadProgress>, verify = false) =>
+    invoke<MergedFile>("download_append", { videoId, title, newEps, verify, onProgress }),
+  downloadCleanMerged: (videoId: number) => invoke<void>("download_clean_merged", { videoId }),
   downloadMark: (videoId: number, ep: number, downloaded: boolean) =>
     invoke<void>("download_mark", { videoId, ep, downloaded }),
   downloadDelete: (videoId: number, ep: number | null) =>

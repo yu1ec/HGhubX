@@ -1093,6 +1093,7 @@ pub fn run() {
             download::download_remove_task,
             download::download_merge,
             download::download_append,
+            download::download_clean_merged,
             download::download_mark,
             download::download_delete,
             download::download_reveal,

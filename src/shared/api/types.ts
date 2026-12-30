@@ -69,6 +69,14 @@ export type DownloadMergeDir = {
   custom: boolean;
 };
 
+/** 下载库一键任务的后续步骤：下载完成后合并，可选清理单集。 */
+export type DownloadFollowUp = {
+  cleanup: boolean;
+  /** 依赖已有合并文件；成片丢失时失败，不生成只含新集的文件。 */
+  requireMerged: boolean;
+  sourceId: string | null;
+};
+
 export type DownloadTaskRecord = {
   id: string;
   videoId: number;
@@ -79,6 +87,7 @@ export type DownloadTaskRecord = {
   error: string;
   ep: number | null;
   percent: number | null;
+  followUp?: DownloadFollowUp | null;
 };
 
 export type Pagination = { page: number; pages: number; size: number; total: number };

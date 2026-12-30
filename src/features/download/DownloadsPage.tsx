@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isAndroid, isMobile } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
-import type { VideoDownloads } from "../../shared/api/types";
+import type { DownloadFollowUp, VideoDownloads } from "../../shared/api/types";
 import { tr, trDynamic } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
 import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
+import { ConfirmDialog } from "../../shared/ui/ui";
 import { IClose, IRefresh } from "../../shared/ui/icons";
-import { useNavigationActions, useToast } from "../../shared/model/store";
-import { dismissDownloadTask, downloadTaskPercent, startDownloadTask, useDownloadTasks } from "./downloadTasks";
+import { useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
+import { dismissDownloadTask, downloadTaskPercent, startDownloadTask, useDownloadTasks, type DownloadTask, type DownloadTaskKind } from "./downloadTasks";
 import { DownloadProgressBar } from "./DownloadPanel";
 
 const PULL_REFRESHING_HEIGHT = 40;
@@ -22,9 +23,46 @@ export function notifyDownloadsChanged() {
   window.dispatchEvent(new Event(DOWNLOADS_CHANGED_EVENT));
 }
 
+function taskLabel(task: DownloadTask) {
+  const ep = task.progress?.ep ?? task.eps[0] ?? 0;
+  if (!task.running) return task.kind === "download" ? tr("download.pausedEp", ep) : tr("download.paused");
+  return task.kind === "download" ? tr("download.downloadingEp", ep) : tr("download.merging");
+}
+
+const ascending = (eps: number[]) => [...new Set(eps)].sort((a, b) => a - b);
+
+function libraryState(v: VideoDownloads) {
+  const latest = v.merged[v.merged.length - 1];
+  const downloaded = Object.values(v.episodes).filter((e) => e.path);
+  const last = Math.max(0, ...(latest ? latest.eps : downloaded.map((e) => e.ep)));
+  return {
+    latest,
+    last,
+    // 已有成片时只接在末集之后，保证成片内顺序。
+    pending: ascending(downloaded.filter((e) => !e.mergedInto && (!latest || e.ep > last)).map((e) => e.ep)),
+    mergedLocal: downloaded.filter((e) => e.mergedInto).map((e) => e.ep),
+    cleaned: Boolean(latest?.eps.some((ep) => !v.episodes[ep]?.path)),
+  };
+}
+
+type MergeAction = {
+  video: VideoDownloads;
+  kind: DownloadTaskKind;
+  eps: number[];
+  followUp: DownloadFollowUp;
+  title: string;
+  body: string;
+  note?: string;
+};
+
 export function DownloadsPage({ onClose, active = true }: { onClose: () => void; active?: boolean }) {
   const toast = useToast();
   const { push } = useNavigationActions();
+  const { activeSource } = useSourceState();
+  const [checking, setChecking] = useState<number | null>(null);
+  const [action, setAction] = useState<MergeAction | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const tasks = useDownloadTasks();
   const [list, setList] = useState<VideoDownloads[] | null>(null);
   const [error, setError] = useState("");
@@ -137,17 +175,81 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
     onClose();
     push({ kind: "feed", videoIds: [videoId], index: 0, title: title || tr("download.video", videoId), startEp: ep ?? undefined });
   };
+  const ensureMergeStorage = async () => {
+    const mergeDir = await api.downloadMergeDir();
+    if (mergeDir.custom && isAndroid) {
+      const bridge = (window as Window & { __HG_DOWNLOAD__?: { hasStorageAccess?: () => boolean; requestStorageAccess?: () => boolean } }).__HG_DOWNLOAD__;
+      if (bridge && typeof bridge.hasStorageAccess === "function" && !bridge.hasStorageAccess()) {
+        try { bridge.requestStorageAccess?.(); } catch { /* 权限页打不开时仍提示用户 */ }
+        toast(tr("error.downloadMergeDirNeedStorage"));
+        return false;
+      }
+    }
+    return true;
+  };
+  const checkUpdate = async (video: VideoDownloads) => {
+    if (video.sourceId && video.sourceId !== activeSource?.id) {
+      toast(tr("error.downloadSourceMismatch"));
+      return;
+    }
+    setChecking(video.videoId);
+    try {
+      const detail = await api.video(video.videoId);
+      if (!mounted.current) return;
+      const available = (Array.isArray(detail?.episodes) ? detail.episodes : [])
+        .map((e) => Number(e?.ep_num)).filter((ep) => Number.isInteger(ep) && ep >= 0);
+      if (!available.length) {
+        toast(tr("download.episodesUnavailable"));
+        return;
+      }
+      const { latest, last, pending, cleaned } = libraryState(video);
+      const fresh = ascending([...available, ...(latest ? pending : [])]).filter((ep) => ep > last && !video.episodes[ep]?.mergedInto);
+      if (!fresh.length) {
+        toast(tr("download.noNewEpisodes"));
+        return;
+      }
+      setAction({
+        video,
+        kind: "download",
+        eps: latest ? fresh : ascending([...pending, ...fresh]),
+        followUp: { cleanup: cleaned, requireMerged: Boolean(latest), sourceId: video.sourceId || activeSource?.id || null },
+        title: tr("download.updateMerge"),
+        body: latest
+          ? tr("download.updateMergeBody", fresh.length, fresh[0], fresh[fresh.length - 1])
+          : tr("download.updateFirstMergeBody", fresh.length, fresh[0], fresh[fresh.length - 1]),
+        note: cleaned ? tr("download.updateWillClean") : tr("download.updateWillKeep"),
+      });
+    } catch (e) {
+      if (mounted.current) toast(formatUserError(e));
+    } finally {
+      if (mounted.current) setChecking(null);
+    }
+  };
+  const askMergeClean = (video: VideoDownloads) => {
+    const { latest, pending, mergedLocal } = libraryState(video);
+    const count = pending.length + mergedLocal.length;
+    setAction({
+      video,
+      kind: "append",
+      eps: pending.length ? pending : mergedLocal,
+      followUp: { cleanup: true, requireMerged: Boolean(latest), sourceId: null },
+      title: tr("download.mergeClean"),
+      body: pending.length ? tr("download.mergeCleanBody", count) : tr("download.cleanOnlyBody", count),
+    });
+  };
+  const runAction = async ({ video, kind, eps, followUp }: MergeAction) => {
+    setAction(null);
+    setPickedTab("downloaded");
+    try {
+      if (!(await ensureMergeStorage())) return;
+      await startDownloadTask(kind, video.videoId, video.title || String(video.videoId), eps, false, followUp);
+    } catch (e) {
+      toast(formatUserError(e));
+    }
+  };
   const exportSingle = async (videoId: number, title: string, ep: number) => {
     try {
-      const mergeDir = await api.downloadMergeDir();
-      if (mergeDir.custom && isAndroid) {
-        const bridge = (window as Window & { __HG_DOWNLOAD__?: { hasStorageAccess?: () => boolean; requestStorageAccess?: () => boolean } }).__HG_DOWNLOAD__;
-        if (bridge && typeof bridge.hasStorageAccess === "function" && !bridge.hasStorageAccess()) {
-          try { bridge.requestStorageAccess?.(); } catch { /* 权限页打不开时仍提示用户 */ }
-          toast(tr("error.downloadMergeDirNeedStorage"));
-          return;
-        }
-      }
+      if (!(await ensureMergeStorage())) return;
       await startDownloadTask("merge", videoId, title || String(videoId), [ep]);
       await refresh();
     } catch (e) {
@@ -156,8 +258,9 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
   };
   const singleReadyEp = (videoId: number, eps: number[]) => {
     if (eps.length !== 1) return null;
-    const rec = list?.find((item) => item.videoId === videoId)?.episodes[eps[0]];
-    return rec?.path && !rec.mergedInto ? rec.ep : null;
+    const video = list?.find((item) => item.videoId === videoId);
+    const rec = video?.episodes[eps[0]];
+    return rec?.path && !rec.mergedInto && !video?.merged.length ? rec.ep : null;
   };
   const pullReady = pull >= PULL_TRIGGER_HEIGHT;
   // 用户未手动切栏前跟随任务有无，兼容异步恢复的任务。
@@ -208,12 +311,8 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
             {tasks.map((task) => {
               const percent = downloadTaskPercent(task);
               const ep = task.progress?.ep ?? task.eps[0] ?? null;
-              const exportEp = task.kind === "download" && !task.running ? singleReadyEp(task.videoId, task.eps) : null;
-              const label = !task.running
-                ? (task.kind === "download" ? tr("download.pausedEp", ep ?? 0) : tr("download.paused"))
-                : task.kind === "download"
-                  ? tr("download.downloadingEp", ep ?? 0)
-                  : tr("download.merging");
+              const exportEp = task.kind === "download" && !task.running && !task.followUp ? singleReadyEp(task.videoId, task.eps) : null;
+              const label = taskLabel(task);
               return (
                 <div key={task.id} className="py-3 border-b border-s3">
                   <Button onClick={() => openVideo(task.videoId, task.title, ep)}
@@ -249,26 +348,45 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
           <div className="text-center text-[12px] text-dim py-8">{tab === "tasks" ? tr("download.tasksEmpty") : tr("download.libraryEmpty")}</div>
         )}
         {tab === "downloaded" && list?.map((v) => {
-          const latest = v.merged[v.merged.length - 1];
+          const { latest, last, pending, mergedLocal } = libraryState(v);
           const eps = Object.values(v.episodes);
           const downloaded = eps.filter((e) => e.path);
           const single = downloaded.length === 1 ? downloaded[0] : null;
-          const busy = tasks.some((task) => task.videoId === v.videoId);
+          const task = tasks.find((item) => item.videoId === v.videoId);
+          const busy = Boolean(task);
+          const percent = task ? downloadTaskPercent(task) : null;
           return (
             <div key={v.videoId} className="py-3 border-b border-s3">
               <div className="text-[14px] font-semibold text-on">{v.title || tr("download.video", v.videoId)}</div>
               <div className="text-[12px] text-mut tabular-nums mt-0.5">
-                {tr("download.episodesDownloaded", downloaded.length, eps.length)}
+                {tr("download.episodesDownloaded", eps.filter((e) => e.path || e.mergedInto).length, eps.length)}
                 {latest ? ` · ${tr("download.mergedRange", latest.eps[0], latest.eps[latest.eps.length - 1])}` : ""}
               </div>
-              {latest && (
-                <div className="flex items-center gap-3 mt-2">
-                  <Button onClick={() => void revealMerged(latest.path)}
-                    className="text-[12px] text-primary pressable">{tr("download.revealMerged")}</Button>
+              {task?.followUp && (
+                <div className="mt-2">
+                  <div className={`text-[12px] tabular-nums ${task.error ? "text-red-500" : "text-mut"}`}>
+                    {task.error ? trDynamic(task.error) : `${taskLabel(task)}${percent != null ? ` ${percent.toFixed(0)}%` : ""}`}
+                  </div>
+                  {task.running
+                    ? <div className="mt-2"><DownloadProgressBar percent={percent} label={tr("download.progressLabel")} /></div>
+                    : <Button onClick={() => void startDownloadTask(task.kind, task.videoId, task.title, task.eps, true).catch((e) => toast(formatUserError(e)))}
+                        className="mt-1 text-[12px] text-primary pressable">{tr("download.resume")}</Button>}
                 </div>
               )}
-              <div className="flex items-center gap-3 mt-2">
-                {single && !single.mergedInto && !busy && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mt-2">
+                {latest && (
+                  <Button onClick={() => void revealMerged(latest.path)}
+                    className="text-[12px] text-primary pressable">{tr("download.revealMerged")}</Button>
+                )}
+                {(latest || last > 0) && (
+                  <Button disabled={busy || checking !== null} aria-busy={checking === v.videoId || undefined} onClick={() => void checkUpdate(v)}
+                    className="text-[12px] text-primary pressable">{checking === v.videoId ? tr("download.checkingUpdate") : tr("download.updateMerge")}</Button>
+                )}
+                {pending.length + mergedLocal.length > 0 && (
+                  <Button disabled={busy} onClick={() => askMergeClean(v)}
+                    className="text-[12px] text-primary pressable">{tr("download.mergeClean")}</Button>
+                )}
+                {single && !latest && !single.mergedInto && !busy && (
                   <Button onClick={() => void exportSingle(v.videoId, v.title, single.ep)}
                     className="text-[12px] text-primary pressable">{tr("download.exportToMergeDir")}</Button>
                 )}
@@ -279,6 +397,10 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
           );
         })}
       </div>
+      <ConfirmDialog open={action !== null} onClose={() => setAction(null)} title={action?.title ?? ""}
+        body={<div className="text-[14px] text-mut"><p>{action?.body}</p>{action?.note && <p className="mt-2">{action.note}</p>}</div>}
+        confirmLabel={action?.title ?? ""} danger={Boolean(action?.followUp.cleanup)}
+        onConfirm={() => { if (action) void runAction(action); }} />
     </div>
   );
 }

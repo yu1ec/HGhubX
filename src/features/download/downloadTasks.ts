@@ -179,22 +179,34 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
         if (current) void persistTask(current);
       }
     };
-    try {
-      if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume, channel);
-      else if (kind === "merge") await api.downloadMerge(videoId, title || String(videoId), eps, channel);
-      else await api.downloadAppend(videoId, title || String(videoId), eps, channel);
+    const attempts = kind === "download" ? 3 : 2;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume || attempt > 0, channel);
+        else if (kind === "merge") await api.downloadMerge(videoId, title || String(videoId), eps, channel);
+        else await api.downloadAppend(videoId, title || String(videoId), eps, channel);
+        lastError = undefined;
+        break;
+      } catch (e) {
+        lastError = e;
+        if (attempt + 1 >= attempts) break;
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+      }
+    }
+    if (lastError === undefined) {
       tasks = tasks.filter((task) => task.id !== id);
       emit();
       try { await api.downloadRemoveTask(id, false); } catch { /* 完成后索引已写入 */ }
       window.dispatchEvent(new Event("hg:downloads-changed"));
-    } catch (e) {
-      const error = formatUserError(e);
+    } else {
+      const error = formatUserError(lastError);
       tasks = tasks.map((task) => task.id === id ? { ...task, error, running: false } : task);
       emit();
       const failed = tasks.find((task) => task.id === id);
       if (failed) await persistTask(failed);
       window.dispatchEvent(new Event("hg:downloads-changed"));
-      throw e;
+      throw lastError;
     }
   } finally {
     releaseDownloadKeepAlive();

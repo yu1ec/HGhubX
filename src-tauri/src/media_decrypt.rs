@@ -1172,6 +1172,43 @@ pub(crate) async fn decode_and_decrypt_segment_async(
     Ok((bytes, mime))
 }
 
+/// Apply only the per-segment byte pipeline. Download concatenates fMP4 parts
+/// before CENC, so this must not decrypt fragments on its own.
+pub(crate) async fn decrypt_segment_bytes_async(
+    bytes: Vec<u8>,
+    plan: Arc<StreamDecryptPlan>,
+) -> Result<Vec<u8>, String> {
+    let Some(ref pipe) = plan.segment_bytes else {
+        return Ok(bytes);
+    };
+    let pipe_clone = Arc::clone(pipe);
+    if bytes.len() <= INLINE_TRANSFORM_MAX_BYTES {
+        return pipe_clone
+            .transform_full(bytes, crate::media_unwrap::MAX_SEGMENT_UNWRAP_BYTES, false)
+            .map(|(out, _)| out);
+    }
+    tokio::task::spawn_blocking(move || {
+        pipe_clone
+            .transform_full(bytes, crate::media_unwrap::MAX_SEGMENT_UNWRAP_BYTES, false)
+            .map(|(out, _)| out)
+    })
+    .await
+    .map_err(|_| "stream decrypt worker cancelled".to_string())?
+}
+
+/// Decrypt a complete MP4/fMP4 buffer that still contains `moov`.
+pub(crate) async fn decrypt_mp4_cenc_async(
+    bytes: Vec<u8>,
+    plan: Arc<StreamDecryptPlan>,
+) -> Result<Vec<u8>, String> {
+    let Some(ref keyset) = plan.mp4_cenc else {
+        return Ok(bytes);
+    };
+    crate::media_cenc::decrypt_mp4_async(plan.id, bytes, Arc::clone(keyset))
+        .await
+        .map(|(out, _)| out)
+}
+
 /// Apply a stream's full-buffer `segment_bytes` pipeline and/or `mp4_cenc` decryption
 /// (including `#EXT-X-MAP` init + `.m4s` `moof` sharing via `plan.id`).
 pub(crate) async fn decrypt_segment_buffer_async(

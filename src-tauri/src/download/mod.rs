@@ -2,11 +2,12 @@
 //! 再用内置 ffmpeg concat demuxer 合并为整部文件；支持新集补充合并。
 //! 各集帧率、时间基或音轨规格不一致时，先统一时间基并把音轨转成 AAC-LC，再拼接。
 //! 落盘前按播放同一套 `PlayInfo.decrypt` 解开 CENC / 字节变换，避免系统播放器拿到密文。
+//! fMP4 先拼接再对完整文件做一次 CENC，然后才封装；单集失败在任务内自动重试。
 //! 索引 `downloads/index.json` 为事实来源，原子写（tmp + rename），先写新再清旧。
 //! 索引或任务文件读取失败视为未知，不得写成空库。覆盖安装保留应用数据目录中的下载文件。
 //! 打开下载库时，把磁盘上未入索引的完整单集补回索引；未完成文件恢复为已暂停任务。
 //! 未完成任务记在 `downloads/tasks.json`；退出应用后仍保留，须用户手动继续或移除。
-//! 继续时 HLS 跳过已落盘分片，直链 MP4 按已写字节 Range 续传；续传失败则该集重下。
+//! 继续时只跳过结构上已是明文的完整单集；HLS 跳过已落盘分片，直链 MP4 按已写字节 Range 续传；续传失败则该集重下。
 //! 标记语义：`downloaded` 只是手动标记（文件删了标记仍在）；`merged_into`
 //! 在对应合并文件仍存在时该集不能再参与合并（首次合并与补充合并都校验）。
 //! 合并文件已删除时，`merged_into` 失效，补充合并改为普通合并。
@@ -704,7 +705,6 @@ fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, progress:
         .arg(output)
         .stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| e.to_string())?;
-    let mut buf = String::new();
     if let Some(mut so) = child.stdout.take() {
         use std::io::{BufRead, BufReader};
         for line in BufReader::new(&mut so).lines() {
@@ -949,8 +949,57 @@ fn decrypt_failed() -> String {
     i18n_err::key("error.downloadDecryptFailed")
 }
 
+fn mp4_box_header(bytes: &[u8], off: usize, end: usize) -> Option<(usize, [u8; 4], usize)> {
+    if off + 8 > end || end > bytes.len() {
+        return None;
+    }
+    let size32 = u32::from_be_bytes(bytes[off..off + 4].try_into().ok()?);
+    let kind = [bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]];
+    let (hdr, size) = if size32 == 1 {
+        if off + 16 > end {
+            return None;
+        }
+        (16usize, u64::from_be_bytes(bytes[off + 8..off + 16].try_into().ok()?) as usize)
+    } else if size32 == 0 {
+        (8usize, end.saturating_sub(off))
+    } else {
+        (8usize, size32 as usize)
+    };
+    if size < hdr || off.checked_add(size)? > end {
+        return None;
+    }
+    Some((hdr, kind, size))
+}
+
+fn mp4_range_has_cenc(bytes: &[u8], start: usize, end: usize, depth: u32) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let mut off = start;
+    while let Some((hdr, kind, size)) = mp4_box_header(bytes, off, end) {
+        if matches!(&kind, b"encv" | b"enca" | b"sinf" | b"senc") {
+            return true;
+        }
+        let child_start = if &kind == b"stsd" {
+            off + hdr + 8
+        } else if matches!(
+            &kind,
+            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"moof" | b"traf" | b"edts" | b"mvex" | b"stsd"
+        ) {
+            off + hdr
+        } else {
+            off + size
+        };
+        if child_start < off + size && mp4_range_has_cenc(bytes, child_start, off + size, depth + 1) {
+            return true;
+        }
+        off += size;
+    }
+    false
+}
+
 fn mp4_has_cenc_boxes(bytes: &[u8]) -> bool {
-    bytes.windows(4).any(|w| w == b"encv" || w == b"enca")
+    mp4_range_has_cenc(bytes, 0, bytes.len(), 0)
 }
 
 async fn apply_playlist_decrypt(bytes: Vec<u8>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<Vec<u8>, String> {
@@ -967,29 +1016,72 @@ async fn apply_playlist_decrypt(bytes: Vec<u8>, plan: Option<&Arc<StreamDecryptP
     .map_err(|_| decrypt_failed())
 }
 
-async fn apply_segment_decrypt(bytes: Vec<u8>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<Vec<u8>, String> {
-    let Some(plan) = plan.filter(|p| p.has_segment_transform()) else { return Ok(bytes) };
-    crate::media_decrypt::decrypt_segment_buffer_async(String::new(), bytes, Arc::clone(plan))
+async fn unwrap_download_bytes(url: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    crate::media_unwrap::decode_segment_response(
+        url,
+        None,
+        bytes,
+        crate::source::commands::active_hls_unwrap(),
+    )
+    .await
+    .map(|(out, _)| out)
+    .map_err(|_| decrypt_failed())
+}
+
+async fn apply_segment_bytes(bytes: Vec<u8>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<Vec<u8>, String> {
+    let Some(plan) = plan.filter(|p| p.segment_bytes.is_some()) else { return Ok(bytes) };
+    crate::media_decrypt::decrypt_segment_bytes_async(bytes, Arc::clone(plan))
         .await
-        .map(|(out, _)| out)
         .map_err(|_| decrypt_failed())
 }
 
-async fn write_decrypted_mp4(path: &Path, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<(), String> {
+async fn apply_mp4_cenc(bytes: Vec<u8>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<Vec<u8>, String> {
+    let Some(plan) = plan.filter(|p| p.mp4_cenc.is_some()) else { return Ok(bytes) };
+    crate::media_decrypt::decrypt_mp4_cenc_async(bytes, Arc::clone(plan))
+        .await
+        .map_err(|_| decrypt_failed())
+}
+
+async fn write_plain_mp4(path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+    let tmp = path.with_extension("mp4.decrypting");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+async fn write_decrypted_mp4(path: &Path, plan: Option<&Arc<StreamDecryptPlan>>, bytes_already_applied: bool) -> Result<(), String> {
+    let mut bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if !bytes_already_applied {
+        bytes = apply_segment_bytes(bytes, plan).await?;
+    }
+    if mp4_has_cenc_boxes(&bytes) {
+        if plan.is_none_or(|p| p.mp4_cenc.is_none()) {
+            return Err(decrypt_failed());
+        }
+        bytes = apply_mp4_cenc(bytes, plan).await?;
+        if mp4_has_cenc_boxes(&bytes) {
+            return Err(decrypt_failed());
+        }
+        return write_plain_mp4(path, bytes).await;
+    }
+    if !bytes_already_applied {
+        write_plain_mp4(path, bytes).await?;
+    }
+    Ok(())
+}
+
+async fn decrypt_joined_fmp4(path: &Path, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if !mp4_has_cenc_boxes(&bytes) && plan.is_none_or(|p| p.segment_bytes.is_none()) {
+    if !mp4_has_cenc_boxes(&bytes) {
         return Ok(());
     }
-    if mp4_has_cenc_boxes(&bytes) && plan.is_none_or(|p| p.mp4_cenc.is_none() && p.segment_bytes.is_none()) {
+    if plan.is_none_or(|p| p.mp4_cenc.is_none()) {
         return Err(decrypt_failed());
     }
-    let out = apply_segment_decrypt(bytes, plan).await?;
+    let out = apply_mp4_cenc(bytes, plan).await?;
     if mp4_has_cenc_boxes(&out) {
         return Err(decrypt_failed());
     }
-    let tmp = path.with_extension("mp4.decrypting");
-    std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    write_plain_mp4(path, out).await
 }
 
 async fn clear_local_episode(state: &Api, video_id: i64, ep: u32, path: &Path) -> Result<(), String> {
@@ -998,7 +1090,7 @@ async fn clear_local_episode(state: &Api, video_id: i64, ep: u32, path: &Path) -
         return Ok(());
     }
     let (_, _, plan) = resolve_play(state, video_id, ep, None).await?;
-    write_decrypted_mp4(path, plan.as_ref()).await
+    write_decrypted_mp4(path, plan.as_ref(), true).await
 }
 
 async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<(String, String), String> {
@@ -1008,8 +1100,17 @@ async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, pla
         let base = base.filter(|value| !value.is_empty()).unwrap_or_else(|| url.to_string());
         return Ok((text.as_str().to_string(), base));
     }
-    let bytes = apply_playlist_decrypt(get_download_bytes(url, headers).await?, plan).await?;
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), url.to_string()))
+    let raw = get_download_bytes(url, headers).await?;
+    let transformed = apply_playlist_decrypt(raw, plan).await?;
+    let text = crate::media_unwrap::decode_playlist_response(
+        url,
+        None,
+        transformed,
+        crate::source::commands::active_hls_unwrap(),
+    )
+    .await
+    .map_err(|_| decrypt_failed())?;
+    Ok((text, url.to_string()))
 }
 
 async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts_dir: &Path, ep: u32, progress: &Channel<DownloadProgress>, plan: Option<&Arc<StreamDecryptPlan>>, resume: bool) -> Result<Vec<PathBuf>, String> {
@@ -1077,6 +1178,12 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
     }
     if parts.is_empty() { return Err(i18n_err::key("error.downloadNoSegments")); }
     let mut resume_parts = resume;
+    if resume_parts && plan.is_some_and(|item| item.mp4_cenc.is_some()) {
+        // 旧分片可能已按分片做了半截 CENC，不能和整段一次解密混用。
+        let _ = std::fs::remove_dir_all(parts_dir);
+        std::fs::create_dir_all(parts_dir).map_err(|e| e.to_string())?;
+        resume_parts = false;
+    }
     if resume_parts && parts.iter().any(|(is_map, _, _, _, _)| *is_map) {
         let has_init = std::fs::read_dir(parts_dir).ok().is_some_and(|entries| {
             entries.filter_map(|entry| entry.ok()).any(|entry| {
@@ -1109,7 +1216,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
                 continue;
             }
         }
-        let mut bytes = get_download_bytes(&uri, headers).await?;
+        let mut bytes = unwrap_download_bytes(&uri, get_download_bytes(&uri, headers).await?).await?;
         if !looks_like_plain_hls_part(&bytes) {
             if let Some(k) = &part_key {
                 let ivv = part_iv.unwrap_or_else(|| {
@@ -1120,7 +1227,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
                 decrypt_aes128_cbc(&mut bytes, k, &ivv);
             }
         }
-        bytes = apply_segment_decrypt(bytes, plan).await?;
+        bytes = apply_segment_bytes(bytes, plan).await?;
         std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
         out.push(p);
         let done = (idx as u32) + 1;
@@ -1197,14 +1304,24 @@ async fn download_one_episode(
     let (url, headers, plan) = resolve_play(state, video_id, ep, quality_id).await?;
     let dest = dir.join(format!("ep_{ep}.mp4"));
     let _ = on_progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done, total, percent: Some(0.0) });
-    if looks_like_hls_url(&url) || !looks_like_direct_media_url(&url) {
+    let hls = looks_like_hls_url(&url) || !looks_like_direct_media_url(&url);
+    if hls {
         let parts = download_hls(&url, &headers, &dir.join(format!("parts_{ep}")), ep, on_progress, plan.as_ref(), resume).await?;
-        assemble_hls_episode(ffmpeg, &parts, &dest, on_progress)?;
+        if parts_look_like_fmp4(&parts) {
+            let joined = dir.join(format!("joined_{ep}.mp4"));
+            concat_part_files(&parts, &joined)?;
+            decrypt_joined_fmp4(&joined, plan.as_ref()).await?;
+            remux_copy(ffmpeg, &joined, &dest)?;
+            let _ = std::fs::remove_file(&joined);
+        } else {
+            assemble_hls_episode(ffmpeg, &parts, &dest, on_progress)?;
+        }
+        write_decrypted_mp4(&dest, plan.as_ref(), true).await?;
         let _ = std::fs::remove_dir_all(dir.join(format!("parts_{ep}")));
     } else {
         stream_to_file(&url, &headers, &dest, ep, on_progress, resume).await?;
+        write_decrypted_mp4(&dest, plan.as_ref(), false).await?;
     }
-    write_decrypted_mp4(&dest, plan.as_ref()).await?;
     let size = std::fs::metadata(&dest).map(|m| m.len()).map_err(|e| e.to_string())?;
     let _ = on_progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done: done + 1, total, percent: Some(100.0) });
     let mut index = load_index(app)?;
@@ -1218,6 +1335,30 @@ async fn download_one_episode(
     let rec = rec.clone();
     save_index(app, &index)?;
     Ok(rec)
+}
+
+const DOWNLOAD_EPISODE_ATTEMPTS: u32 = 4;
+
+async fn download_episode_with_retry(
+    state: &Api, ffmpeg: &Path, dir: &Path, video_id: i64, title: &str, ep: u32,
+    quality_id: Option<&str>, done: u32, total: u32, resume: bool, app: &AppHandle,
+    on_progress: &Channel<DownloadProgress>,
+) -> Result<EpisodeDownload, String> {
+    let mut last_err = decrypt_failed();
+    for attempt in 0..DOWNLOAD_EPISODE_ATTEMPTS {
+        let use_resume = resume && attempt == 0;
+        match download_one_episode(state, ffmpeg, dir, video_id, title, ep, quality_id, done, total, use_resume, app, on_progress).await {
+            Ok(rec) => return Ok(rec),
+            Err(err) => {
+                last_err = err;
+                clear_episode_partials(dir, ep);
+                if attempt + 1 < DOWNLOAD_EPISODE_ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(attempt + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 #[tauri::command]
@@ -1235,21 +1376,16 @@ pub async fn download_episodes(
     for ep in eps {
         if resume {
             if let Some(rec) = load_index(&app)?.get(&video_id).and_then(|video| video.episodes.get(&ep)).cloned() {
-                if !rec.path.is_empty() && Path::new(&rec.path).is_file() {
+                if !rec.path.is_empty() && mp4_complete_plain(Path::new(&rec.path)) {
                     done += 1;
                     results.push(rec);
                     continue;
                 }
             }
         }
-        let rec = match download_one_episode(&state, &ffmpeg, &dir, video_id, &title, ep, quality_id.as_deref(), done, total, resume, &app, &on_progress).await {
-            Ok(rec) => rec,
-            Err(_) if resume => {
-                clear_episode_partials(&dir, ep);
-                download_one_episode(&state, &ffmpeg, &dir, video_id, &title, ep, quality_id.as_deref(), done, total, false, &app, &on_progress).await?
-            }
-            Err(e) => return Err(e),
-        };
+        let rec = download_episode_with_retry(
+            &state, &ffmpeg, &dir, video_id, &title, ep, quality_id.as_deref(), done, total, resume, &app, &on_progress,
+        ).await?;
         done += 1;
         results.push(rec);
     }
@@ -1328,8 +1464,18 @@ fn do_merge(app: &AppHandle, video_id: i64, title: &str, inputs: Vec<PathBuf>, e
     Ok(merged)
 }
 
-async fn clear_episode_paths(state: &Api, video_id: i64, eps: &[u32], paths: &[PathBuf]) -> Result<(), String> {
-    for (ep, path) in eps.iter().zip(paths.iter()) {
+async fn clear_episode_paths(state: &Api, app: &AppHandle, video_id: i64, title: &str, eps: &[u32], paths: &mut [PathBuf]) -> Result<(), String> {
+    let ffmpeg = locate_ffmpeg(app).ok_or_else(|| i18n_err::key("error.downloadFfmpegMissing"))?;
+    let dir = root(app)?.join(video_id.to_string());
+    for (ep, path) in eps.iter().zip(paths.iter_mut()) {
+        if clear_local_episode(state, video_id, *ep, path).await.is_ok() {
+            continue;
+        }
+        clear_episode_partials(&dir, *ep);
+        let rec = download_episode_with_retry(
+            state, &ffmpeg, &dir, video_id, title, *ep, None, 0, 1, false, app, &Channel::new(|_| Ok(())),
+        ).await?;
+        *path = PathBuf::from(rec.path);
         clear_local_episode(state, video_id, *ep, path).await?;
     }
     Ok(())
@@ -1342,9 +1488,9 @@ pub async fn download_merge(state: State<'_, Api>, app: AppHandle, video_id: i64
     let e = entry(&mut index, video_id, &title);
     prune_missing_merged(e);
     check_unmerged(e, &eps)?;
-    let inputs: Vec<PathBuf> = eps.iter().map(|ep| PathBuf::from(&e.episodes[ep].path)).collect();
+    let mut inputs: Vec<PathBuf> = eps.iter().map(|ep| PathBuf::from(&e.episodes[ep].path)).collect();
     drop(index);
-    clear_episode_paths(&state, video_id, &eps, &inputs).await?;
+    clear_episode_paths(&state, &app, video_id, &title, &eps, &mut inputs).await?;
     do_merge(&app, video_id, &title, inputs, eps, &on_progress)
 }
 
@@ -1369,16 +1515,18 @@ pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i6
         inputs
     };
     drop(index);
-    let inputs = if let Some(paths) = episode_inputs {
-        clear_episode_paths(&state, video_id, &all_eps, &paths).await?;
+    let inputs = if let Some(mut paths) = episode_inputs {
+        clear_episode_paths(&state, &app, video_id, &title, &all_eps, &mut paths).await?;
         paths
     } else {
-        let new_paths: Vec<PathBuf> = fallback_inputs.iter().skip(1).cloned().collect();
-        clear_episode_paths(&state, video_id, &new_eps, &new_paths).await?;
+        let mut new_paths: Vec<PathBuf> = fallback_inputs.iter().skip(1).cloned().collect();
+        clear_episode_paths(&state, &app, video_id, &title, &new_eps, &mut new_paths).await?;
         if mp4_has_cenc_boxes(&std::fs::read(&old.path).unwrap_or_default()) {
             return Err(decrypt_failed());
         }
-        fallback_inputs
+        let mut inputs = vec![PathBuf::from(&old.path)];
+        inputs.extend(new_paths);
+        inputs
     };
     let merged = do_merge(&app, video_id, &title, inputs, all_eps, &on_progress)?;
     // 成功后删除旧合并文件并清理索引中的旧记录

@@ -4,7 +4,7 @@ import { formatUserError } from "../../shared/api/errorFormat";
 import type { VideoDownloads } from "../../shared/api/types";
 import { tr, trDynamic } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
-import { Button } from "../../shared/ui/ios/controls";
+import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { IClose, IRefresh } from "../../shared/ui/icons";
 import { useNavigationActions, useToast } from "../../shared/model/store";
@@ -28,6 +28,7 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
   const tasks = useDownloadTasks();
   const [list, setList] = useState<VideoDownloads[] | null>(null);
   const [error, setError] = useState("");
+  const [pickedTab, setPickedTab] = useState<"tasks" | "downloaded" | null>(null);
   const [pull, setPull] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -159,6 +160,12 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
     return rec?.path && !rec.mergedInto ? rec.ep : null;
   };
   const pullReady = pull >= PULL_TRIGGER_HEIGHT;
+  // 用户未手动切栏前跟随任务有无，兼容异步恢复的任务。
+  const tab = pickedTab ?? (tasks.length ? "tasks" : "downloaded");
+  const tabs = [
+    ["tasks", tr("download.tasksTitle"), error && !tasks.length ? null : tasks.length],
+    ["downloaded", tr("download.downloadedBadge"), list?.length ?? null],
+  ] as const;
   return (
     <div className="absolute inset-0 bg-bg flex flex-col z-20">
       <div className="shrink-0 flex items-center gap-2 px-4 py-2 min-h-[52px]" style={{ paddingTop: "calc(var(--sat, 0px) + 8px)" }}>
@@ -170,6 +177,18 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
           </Button>
         )}
         <Button onClick={onClose} aria-label={tr("common.close")} className={`${isMobile ? "ml-auto" : ""} ios-icon-button`}><IClose size={15} /></Button>
+      </div>
+      <div className="shrink-0 px-4 pb-2">
+        <SegmentedControl className={isMobile ? "" : "is-compact"} aria-label={tr("download.libraryTitle")} activeIndex={tab === "tasks" ? 0 : 1}>
+          {tabs.map(([key, label, count]) => (
+            <Button key={key} aria-pressed={tab === key} onClick={() => {
+              setPickedTab(key);
+              if (key !== tab && scrollerRef.current) scrollerRef.current.scrollTop = 0;
+            }}>
+              <span>{label}{count != null && <> <span className="text-[12px] opacity-80 tabular-nums">{count}</span></>}</span>
+            </Button>
+          ))}
+        </SegmentedControl>
       </div>
       <div ref={scrollerRef} className="flex-1 min-h-0 scroll-y px-4 pb-4" style={{ touchAction: "pan-y" }}>
         {isMobile && (
@@ -184,9 +203,8 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
           </div>
         )}
         {error && <div className="text-[12px] text-red-500 py-2">{error}</div>}
-        {tasks.length > 0 && (
-          <div className="pt-2 pb-1">
-            <div className="text-[12px] text-mut mb-1">{tr("download.tasksTitle")}</div>
+        {tab === "tasks" && tasks.length > 0 && (
+          <div className="pb-1">
             {tasks.map((task) => {
               const percent = downloadTaskPercent(task);
               const ep = task.progress?.ep ?? task.eps[0] ?? null;
@@ -227,8 +245,10 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
             })}
           </div>
         )}
-        {list !== null && !list.length && !tasks.length && !error && <div className="text-center text-[12px] text-dim py-8">{tr("download.libraryEmpty")}</div>}
-        {list?.map((v) => {
+        {list !== null && !error && !(tab === "tasks" ? tasks : list).length && (
+          <div className="text-center text-[12px] text-dim py-8">{tab === "tasks" ? tr("download.tasksEmpty") : tr("download.libraryEmpty")}</div>
+        )}
+        {tab === "downloaded" && list?.map((v) => {
           const latest = v.merged[v.merged.length - 1];
           const eps = Object.values(v.episodes);
           const downloaded = eps.filter((e) => e.path);

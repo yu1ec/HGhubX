@@ -729,6 +729,7 @@
     "download.saveMergeDir": "保存",
     "download.selectAll": "全选",
     "download.selectedCount": "已选 {0} 集",
+    "download.tasksEmpty": "暂无下载任务",
     "download.tasksTitle": "下载任务",
     "download.title": "下载",
     "download.unmarkDownloaded": "取消已下载标记",

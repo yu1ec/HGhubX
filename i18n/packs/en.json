@@ -729,6 +729,7 @@
     "download.saveMergeDir": "Save",
     "download.selectAll": "Select all",
     "download.selectedCount": "{0} selected",
+    "download.tasksEmpty": "No download tasks",
     "download.tasksTitle": "Download tasks",
     "download.title": "Download",
     "download.unmarkDownloaded": "Unmark downloaded",

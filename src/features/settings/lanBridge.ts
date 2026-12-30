@@ -6,21 +6,12 @@ import { notifySourceChanged } from "../../shared/lib/sourceEvents";
 import { mergeContentPreferences } from "../../shared/model/contentPreferences";
 import type { AccountState } from "../../shared/model/store";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-
-let activeForegroundCount = 0;
-
-export function enterLanInterconnectForeground(): void {
-  activeForegroundCount++;
-}
-
-export function leaveLanInterconnectForeground(): void {
-  activeForegroundCount = Math.max(0, activeForegroundCount - 1);
-}
-
-/** Used by App.tsx so global background listeners do not double-apply while LanInterconnect is open. */
-export function isLanInterconnectForegroundActive(): boolean {
-  return activeForegroundCount > 0;
-}
+import { mergeIncomingDanmakuConfig } from "../danmaku/danmakuStore";
+export {
+  enterLanInterconnectForeground,
+  isLanInterconnectForegroundActive,
+  leaveLanInterconnectForeground,
+} from "./lanForeground";
 
 export function standardDeviceKind(): LanDeviceKind {
   return isMobile ? "phone" : "desktop";
@@ -45,6 +36,10 @@ export type StandardLanSyncContext = {
   accountScope: string;
   mergePeerLibraries: AccountState["mergePeerLibraries"];
   setPreferHevc: (on: boolean) => void;
+  setSkipIntroSecs?: (secs: number) => void;
+  setSkipOutroSecs?: (secs: number) => void;
+  setHlsAdFilter?: (on: boolean) => void;
+  setAutoplayNext?: (on: boolean) => void;
 };
 
 /** Apply an incoming v2 LAN sync payload safely for Standard edition (source-scoped, non-destructive). */
@@ -65,6 +60,7 @@ export async function applyStandardLanSyncPayload(
   }
 
   let pulled = 0;
+  const extras: string[] = [];
   if (payload.libraries) {
     const res = ctx.mergePeerLibraries(payload.libraries, installedIds, ctx.accountScope);
     pulled += res.addedFavs + res.addedPostFavs + res.updatedHistory;
@@ -78,10 +74,26 @@ export async function applyStandardLanSyncPayload(
   if (payload.sourceOrg) {
     applyIncomingSourceOrganization(payload.sourceOrg, installedIds);
   }
+  if (payload.danmakuConfig) {
+    const dmRes = mergeIncomingDanmakuConfig(payload.danmakuConfig, installedIds);
+    if (dmRes.changed) extras.push(tr("lan.danmakuSynced"));
+  }
   if (payload.playbackPrefs) {
     const pb = payload.playbackPrefs;
     if (typeof pb.preferHevc === "boolean") {
       ctx.setPreferHevc(pb.preferHevc);
+    }
+    if (typeof pb.skipIntroSecs === "number" && Number.isFinite(pb.skipIntroSecs)) {
+      ctx.setSkipIntroSecs?.(pb.skipIntroSecs);
+    }
+    if (typeof pb.skipOutroSecs === "number" && Number.isFinite(pb.skipOutroSecs)) {
+      ctx.setSkipOutroSecs?.(pb.skipOutroSecs);
+    }
+    if (typeof pb.hlsAdFilter === "boolean") {
+      ctx.setHlsAdFilter?.(pb.hlsAdFilter);
+    }
+    if (typeof pb.autoplayNext === "boolean") {
+      ctx.setAutoplayNext?.(pb.autoplayNext);
     }
     const activeLine = activeSid && pb.lineBySource ? pb.lineBySource[activeSid] : undefined;
     let lineApplied = false;
@@ -97,7 +109,23 @@ export async function applyStandardLanSyncPayload(
       window.dispatchEvent(new Event("hg:line-changed"));
     }
   }
-  return pulled > 0
-    ? `${tr("lan.syncComplete")} · ${tr("tvSync.pulled", pulled)}`
+  if (payload.networkProxy) {
+    const px = payload.networkProxy;
+    if (px.mode === "system" || px.mode === "off" || (px.mode === "custom" && px.url?.trim())) {
+      await api
+        .proxySet(px.mode, px.mode === "custom" ? (px.url?.trim() || "") : "")
+        .then(() => {
+          window.dispatchEvent(new Event("hg:proxy-changed"));
+          extras.push(tr("lan.proxySynced"));
+        })
+        .catch(() => {});
+    }
+  }
+  const parts = [
+    ...(pulled > 0 ? [tr("tvSync.pulled", pulled)] : []),
+    ...extras,
+  ];
+  return parts.length > 0
+    ? `${tr("lan.syncComplete")} · ${parts.join(" · ")}`
     : tr("lan.syncComplete");
 }

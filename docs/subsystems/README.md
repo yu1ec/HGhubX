@@ -9,15 +9,15 @@
 
 | 子系统 | 当前页面 | 主要边界 |
 | --- | --- | --- |
-| 播放 | [playback.md](playback.md) | Feed/详情播放器、HLS 恢复、seek、进度、iOS 原生媒体、Linux GStreamer |
+>>>>>>> theirs
 | 下载与合并 | [download.md](download.md) | 单集下载、ffmpeg 无损合并、补充合并、已下载/已合并标记、下载库 |
 | Feed 与详情 | [feed-and-detail.md](feed-and-detail.md) | 请求/缓存键、标签门、详情/评论/选集、预取、动作作用域 |
-| 视频源插件 | [source-plugins.md](source-plugins.md) | 导入、运行时、包更新、订阅导入、跨平台局域网互联与旧版 TV 双向同步、插件 ABI |
+| 视频源插件 | [source-plugins.md](source-plugins.md) | 导入、运行时、包更新、订阅导入、多分组管理、站点图标缓存、跨平台局域网互联与旧版 TV 双向同步、插件 ABI |
 | 上游线路 | [upstream-lines.md](upstream-lines.md) | 源插件线路清单、镜像发现委托、自定义线路、探测与持久化 |
 | 网络、代理与媒体 | [network-proxy-media.md](network-proxy-media.md) | 客户端缓存、系统代理、DNS、重定向、媒体解密与代理 |
 | 平台壳 | [platform-shells.md](platform-shells.md) | iOS、macOS、Linux、Windows、Android、Android TV、HarmonyOS 的 `cfg` 与本地传输 |
 | 视口与多形态布局 | [viewport-layout.md](viewport-layout.md) | 屏幕长宽比分档、尺寸分级、跨端折叠姿态分栏、自适应 `<Sheet>` 与自动全屏守卫 |
-| UI 组件 | [ui-components.md](ui-components.md) | 公共组件选型、主题、无障碍与平台例外 |
+| UI 组件 | [ui-components.md](ui-components.md) | 公共组件选型、经典主题、分离式移动搜索底栏、跨源搜索、无障碍与平台例外 |
 | 存储与偏好 | [storage-and-preferences.md](storage-and-preferences.md) | `hghubx_*`、旧键迁移、账号/会话作用域、清缓存 |
 | 构建与发布 | [build-release.md](build-release.md) | pnpm/Tauri 构建、CI、版本同步、桌面/移动/HarmonyOS/TV 产物与桌面更新签名 |
 

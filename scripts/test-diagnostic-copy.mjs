@@ -110,11 +110,12 @@ try {
   });
   const load = async () => {
     await page.goto(`${origin}tests/diagnostic-copy.html`);
-    await page.waitForFunction(() => document.querySelector('[aria-label="播放诊断日志"]')?.disabled === false);
     const trigger = page.locator("#settings-title-storage");
     assert.equal(await trigger.getAttribute("aria-expanded"), "false");
     await trigger.click();
     assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    // The mobile storage panel mounts its controls on first expansion.
+    await page.waitForFunction(() => document.querySelector('[aria-label="播放诊断日志"]')?.disabled === false);
   };
   const networkButton = () => page.getByRole("button").filter({ has: page.getByText("网络诊断", { exact: true }) });
 

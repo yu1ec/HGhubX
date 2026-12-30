@@ -14,7 +14,8 @@ static SEG_CACHE: Lazy<Mutex<crate::cache::LruCache<SegmentEntry>>> =
     Lazy::new(|| Mutex::new(crate::cache::LruCache::new(SEG_CACHE_MAX, SEG_CACHE_TOTAL_BYTES)));
 static SEG_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(super) type FlightMap<T> = HashMap<String, Weak<tokio::sync::OnceCell<Result<T, String>>>>;
-type SegmentResult = Result<(Option<String>, Arc<Vec<u8>>), String>;
+// A redirected nested playlist needs the effective base for relative URIs.
+type SegmentResult = Result<(Option<String>, Arc<Vec<u8>>, Option<String>), String>;
 type SegmentLoad = tokio::sync::OnceCell<SegmentResult>;
 // hls.js can issue the same segment concurrently (ABR probes, seek re-entry).
 // Share the in-progress download, but never across a proxy/security generation.
@@ -176,7 +177,7 @@ pub(crate) async fn load_segment_raw_with_unwrap(
 ) -> SegmentResult {
     let scope = segment_scope_with(hls_unwrap);
     if let Some((ctype, hit)) = cached_segment(scope, url) {
-        return Ok((Some(ctype), hit));
+        return Ok((Some(ctype), hit, None));
     }
     let key = segment_cache_key(scope, url);
     coalesce(&SEG_LOADING, key, || download_segment(url, scope)).await
@@ -186,16 +187,19 @@ async fn download_segment(url: &str, scope: SegmentScope) -> SegmentResult {
     // Another request may have populated the completed cache while this one
     // was waiting for the single-flight lock.
     if let Some((ctype, hit)) = cached_segment(scope, url) {
-        return Ok((Some(ctype), hit));
+        return Ok((Some(ctype), hit, None));
     }
     let dec = crate::media_referer::lookup_stream_decrypt_with_role(url);
-    let (ctype, raw_bytes) = fetch_bytes(url).await?;
+    let (base, ctype, raw_bytes) = fetch_bytes(url).await?;
     let (bytes, mime) = crate::media_decrypt::decode_and_decrypt_segment_async(url, ctype, raw_bytes, scope.hls_unwrap, dec.as_ref()).await?;
     let (len, arc) = (bytes.len(), Arc::new(bytes));
-    if dec.as_ref().map_or(0, |(p, _)| p.id) == crate::media_referer::scoped_decrypt_plan_id(url) {
+    // Only the rewritten playlist cache can retain a redirected playlist:
+    // a raw segment cache hit would lose its redirect chain and base URL.
+    let redirect = (base != url && crate::media_range::is_nested_playlist(Some(&mime), &arc)).then_some(base);
+    if redirect.is_none() && dec.as_ref().map_or(0, |(p, _)| p.id) == crate::media_referer::scoped_decrypt_plan_id(url) {
         store_segment_for_scope(scope, segment_scope(), url, mime.clone(), arc.clone(), len);
     }
-    Ok((Some(mime), arc))
+    Ok((Some(mime), arc, redirect))
 }
 
 pub(super) fn clear_cache() {

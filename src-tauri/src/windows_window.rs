@@ -177,6 +177,7 @@ unsafe fn sync_webview_to_parent(
     wv_hwnd: HWND,
     controller: &ICoreWebView2Controller,
     force: bool,
+    repaint: bool,
 ) {
     // 必须先同步放大 `WRY_WEBVIEW` 容器 `HWND`，再调用 `ICoreWebView2Controller::SetBounds`，
     // 防止 WebView2 合成表面在旧分屏尺寸下被 `WS_CLIPCHILDREN` 截断。
@@ -202,7 +203,9 @@ unsafe fn sync_webview_to_parent(
         }
     }
 
-    if ctrl_needs_bounds {
+    // Foreground transitions can lose the surface even when both rectangles match.
+    // Reassert controller bounds without forcing a child HWND move or clearing its region.
+    if ctrl_needs_bounds || repaint {
         let _ = controller.SetBounds(RECT {
             left: 0,
             top: 0,
@@ -231,7 +234,7 @@ unsafe fn sync_with_guard(hwnd: HWND, state: &MainWindowSyncState, force: bool) 
     if state.syncing.replace(true) {
         return;
     }
-    sync_webview_to_parent(hwnd, state.wv_hwnd, &state.controller, force);
+    sync_webview_to_parent(hwnd, state.wv_hwnd, &state.controller, force, false);
     state.syncing.set(false);
 }
 
@@ -417,7 +420,7 @@ pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
                 SUBCLASS_INSTALLED.store(false, Ordering::Release);
                 return;
             }
-            sync_webview_to_parent(parent_hwnd, wv_hwnd, &controller, false);
+            sync_webview_to_parent(parent_hwnd, wv_hwnd, &controller, false, false);
         })
         .is_err()
     {
@@ -437,5 +440,5 @@ pub(crate) unsafe fn sync_controller_to_parent(controller: &ICoreWebView2Control
     if parent_hwnd.is_invalid() {
         return;
     }
-    sync_webview_to_parent(parent_hwnd, wv_hwnd, controller, false);
+    sync_webview_to_parent(parent_hwnd, wv_hwnd, controller, false, true);
 }

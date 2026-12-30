@@ -25,6 +25,7 @@ import {
   type HlsQualityLevel,
   type ResolvedQualityOption,
 } from "./qualityPolicy";
+import { canDecodeHevc } from "./hevcCapability";
 import type { PlayQuality } from "../../shared/api/types";
 import type { VideoHandle } from "./VideoSurface";
 import {
@@ -172,6 +173,7 @@ export function usePlaybackQuality({
     preferHevc,
     selectedQualityId,
     failedQualityIds: failedIds,
+    hevcSupported: canDecodeHevc(),
   }), [kind, qualities, mainUrl, hevcUrl, hlsLevels, preferHevc, selectedQualityId, failedIds]);
 
   const onPreferHevcChange = useCallback((next: boolean) => {

@@ -6,6 +6,7 @@ import { tvGridColumnsForAspect, useCoverAspect } from "../shared/ui/coverFit";
 import { listAllSourceFavorites, subscribeLibrary, type TvCrossSourceLibraryEntry } from "./library";
 import type { TvContent } from "./model";
 import { useTvActions, useTvLibrary, useTvSource } from "./TvProvider";
+import { IHistory, IStar } from "../shared/ui/icons";
 import { TvModal } from "./ui";
 import { computeProgressRatio, formatLibraryProgress, LibraryCard } from "./LibraryCard";
 import { useGridWindow } from "./useGridWindow";
@@ -170,10 +171,10 @@ export default memo(function LibraryPage({
       <div className="tv-library-head" data-tv-region="library-tabs">
         <div className="tv-tabs">
           <button data-tv-focus="favorites" aria-pressed={tab === "favorites"} onClick={() => setTab("favorites")}>
-            {tr("tv.favorites2")}
+            <IStar />{tr("tv.favorites2")}
           </button>
           <button data-tv-focus="history" aria-pressed={tab === "history"} onClick={() => setTab("history")}>
-            {tr("tv.watchHistory")}
+            <IHistory />{tr("tv.watchHistory")}
           </button>
         </div>
         {tab === "favorites" && isMultiSource && favoriteSourceOptions.length > 1 && (

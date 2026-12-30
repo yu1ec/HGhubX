@@ -6,12 +6,19 @@ import { N_, tr, trDynamic } from "../shared/i18n";
 import { exportSourceOrganizationMap } from "../shared/lan/merge";
 import {
   LAN_EVENTS,
+  type LanDanmakuServer,
   type LanHandoffEvent,
+  type LanProxyPushedEvent,
   type LanSourcesReceivedEvent,
   type LanSyncPayload,
   type LanSyncReceivedEvent,
   type SourceCookiesUpdatedEvent,
 } from "../shared/lan/types";
+import {
+  exportDanmakuConfigForLan,
+  mergeSingleDanmakuServer,
+  subscribeDanmakuConfig,
+} from "../features/danmaku/danmakuStore";
 import { TV_COOKIES_UPDATED_DOM_EVENT } from "./siteAccessError";
 import { setStrictSecurity as setStrictSecurityMode } from "../shared/lib/securityMode";
 import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../shared/lib/sourceEvents";
@@ -512,6 +519,15 @@ export function TvProvider({ children }: { children: ReactNode }) {
     const currentLine = lineBaseRef.current;
     const lineBySource = activeSid && currentLine ? { [activeSid]: currentLine } : undefined;
     const sourceOrg = exportSourceOrganizationMap(installedIds);
+    let networkProxy: LanSyncPayload["networkProxy"];
+    try {
+      const px = await api.proxyState();
+      if (px.mode === "custom" && px.url?.trim()) {
+        networkProxy = { mode: "custom", url: px.url.trim() };
+      } else if (px.mode === "system" || px.mode === "off") {
+        networkProxy = { mode: px.mode };
+      }
+    } catch { /* optional */ }
     return {
       libraries,
       contentPrefs: {
@@ -523,7 +539,13 @@ export function TvProvider({ children }: { children: ReactNode }) {
         preferHevc: playbackRef.current.quality === "hevc",
         autoLine: autoLineEnabled(),
         ...(lineBySource ? { lineBySource } : {}),
+        skipIntroSecs: playbackRef.current.skipIntroSecs,
+        skipOutroSecs: playbackRef.current.skipOutroSecs,
+        hlsAdFilter: playbackRef.current.hlsAdFilter,
+        autoplayNext: playbackRef.current.autoplayNext,
       },
+      danmakuConfig: exportDanmakuConfigForLan(installedIds),
+      ...(networkProxy ? { networkProxy } : {}),
     };
   }, []);
   buildLanSyncSnapshotRef.current = buildLanSyncSnapshot;
@@ -707,6 +729,25 @@ export function TvProvider({ children }: { children: ReactNode }) {
       setIncomingHandoff(ev);
     });
 
+    register<LanDanmakuServer>(LAN_EVENTS.danmakuPushed, (srv) => {
+      const merged = mergeSingleDanmakuServer({
+        id: srv.id,
+        name: srv.name,
+        url: srv.url,
+        token: srv.token ?? undefined,
+        allowLocalHttp: Boolean(srv.allowLocalHttp),
+        enabled: srv.enabled !== false,
+      });
+      if (merged) {
+        notifySyncNotice(tr("tv.danmakuServerPushed", merged.server.name));
+      }
+    });
+
+    register<LanProxyPushedEvent>(LAN_EVENTS.proxyPushed, () => {
+      window.dispatchEvent(new Event("hg:proxy-changed"));
+      notifySyncNotice(tr("tv.proxySettingsPushed"));
+    });
+
     register<SourceCookiesUpdatedEvent>(LAN_EVENTS.sourceCookiesUpdated, (ev) => {
       const sid = ev.sourceId?.trim() || "";
       const snap = sourceStateRef.current;
@@ -770,10 +811,29 @@ export function TvProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!ready || (!lanBackgroundEnabled && !lanUiActive)) return;
     schedulePeerSnapshot(false);
-    const onOrgChanged = () => schedulePeerSnapshot(false);
-    window.addEventListener("hg:source-org-changed", onOrgChanged);
-    return () => window.removeEventListener("hg:source-org-changed", onOrgChanged);
-  }, [ready, lanBackgroundEnabled, lanUiActive, lineBase, prefs.preferences, playback.quality, sourceState, schedulePeerSnapshot]);
+    const onChanged = () => schedulePeerSnapshot(false);
+    const unsubDanmaku = subscribeDanmakuConfig(onChanged);
+    window.addEventListener("hg:source-org-changed", onChanged);
+    window.addEventListener("hg:proxy-changed", onChanged);
+    return () => {
+      unsubDanmaku();
+      window.removeEventListener("hg:source-org-changed", onChanged);
+      window.removeEventListener("hg:proxy-changed", onChanged);
+    };
+  }, [
+    ready,
+    lanBackgroundEnabled,
+    lanUiActive,
+    lineBase,
+    prefs.preferences,
+    playback.quality,
+    playback.skipIntroSecs,
+    playback.skipOutroSecs,
+    playback.hlsAdFilter,
+    playback.autoplayNext,
+    sourceState,
+    schedulePeerSnapshot,
+  ]);
 
   useEffect(() => {
     if (!ready) return;

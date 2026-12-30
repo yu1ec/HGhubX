@@ -87,7 +87,6 @@ export default function AboutView({
   }, []);
 
   const mobileSubpage = open && isMobile && !wide;
-  const platformLabel = platformName();
 
   useEffect(() => {
     if (!mobileSubpage) return undefined;
@@ -102,6 +101,9 @@ export default function AboutView({
   useDialogFocusTrap(mobileSubpage, subpageRef, handleClose);
   useEdgeSwipeBack(subpageRef, mobileSubpage, handleClose);
 
+  if (isMobile && !wide && !open) return null;
+
+  const platformLabel = platformName();
   const copyVersion = async () => {
     try {
       await copyText(`HGhubX v${APP_VERSION} (${platformLabel})`);
@@ -306,7 +308,6 @@ export default function AboutView({
   );
 
   if (isMobile && !wide) {
-    if (!open) return null;
     const host = document.getElementById("root") ?? document.body;
     return createPortal(
       <div

@@ -1,6 +1,6 @@
 [package]
 name = "pghugx"
-version = "3.9.3+pg.1"
+version = "3.10.4+pg.1"
 description = "PGhugX client"
 authors = ["PGhugX"]
 license = "PolyForm-Noncommercial-1.0.0"
@@ -16,6 +16,9 @@ default = []
 # Tauri 2 打 iOS/桌面包时会把 custom-protocol 传给我们这个 crate；
 # 少了它 `tauri ios build` 直接报 “does not contain this feature”。
 custom-protocol = ["tauri/custom-protocol"]
+# 可选 iOS LGPLv2.1+ MPVKit（MoltenVK + VideoToolbox）后端编译开关；默认关闭（使用内置 AVPlayer），
+# 启用时配合 scripts/patch-ios-mpvkit.mjs 接入固定版本无 GPL 的 MPVKit Swift Package（或设置 HGHUBX_IOS_MPVKIT_DIR）。
+ios-mpv = []
 
 [build-dependencies]
 cc = "1"
@@ -29,6 +32,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dom_query = { version = "=0.28.0", default-features = false }
 regex = "1"
+cookie = "0.18"
 time = { version = "0.3", features = ["formatting"] }
 # 注意：system-proxy 必须显式列出。关掉 default-features 会连带丢掉它，
 # 客户端就不看 Windows/macOS 固定系统代理而直连，
@@ -59,6 +63,9 @@ socket2 = "0.6"
 # 与 reqwest 使用同一个匹配器判断各平台的目标代理，避免诊断/路由判断与实际连接不一致。
 # 此库和这些 feature 已由 reqwest 引入，不额外引入网络栈。
 hyper-util = { version = "0.1.21", features = ["client-proxy", "client-proxy-system"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -116,6 +123,7 @@ tauri-plugin-single-instance = { version = "=2.5.5", features = ["deep-link"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
 tauri-plugin-updater = "=2.14.1"
+libloading = "0.8.9"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # 读 HKCU Internet Settings 判断系统代理是否启用（只报 bool，地址交给 reqwest system-proxy）。

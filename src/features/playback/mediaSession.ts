@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isAndroid, isHarmony, isIos, isLinuxWebKit, LOCAL } from "../../shared/api/api";
+import { consumeExpiredSleepTimer, SLEEP_TIMER_FIRED_EVENT } from "../../shared/model/sleepTimer";
 import { tr, useLocale } from "../../shared/i18n";
 import {
   clearNativePipState,
@@ -11,6 +12,7 @@ import {
   syncNativePipState,
 } from "./nativePip";
 import { bindVideoWebPipEvents, isVideoInWebPip } from "./webPip";
+import { isIosNativeUnderlayActive } from "./native/engine";
 
 export type MediaSessionActionType =
   | "play"
@@ -96,6 +98,7 @@ type OwnerState = {
   autoPip: boolean;
   pipActive: boolean;
   bgKeepAlive: boolean;
+  androidPaused: boolean;
   artwork: CapturedArtwork | null;
   handlers: OwnerHandlers;
 };
@@ -237,10 +240,14 @@ type WebAudioSessionLike = {
 };
 
 /** Align WebKit's own AudioSessionIOS (iOS 16.4+) with mute state so GPUProcess stays in sync with host AVAudioSession. */
-export function syncIosWebAudioSession(muted: boolean): void {
+export function syncIosWebAudioSession(muted: boolean, forceAmbient = false): void {
   if (!isIos || typeof navigator === "undefined") return;
   const audioSession = (navigator as Navigator & { audioSession?: WebAudioSessionLike }).audioSession;
   if (!audioSession || typeof audioSession !== "object") return;
+  // Once foreground playback has claimed "playback", do not flip WebKit AudioSessionIOS
+  // back to "ambient" on mid-playback mute (that pauses <video> in GPUProcess).
+  // Only park at "ambient" on cold-start muted playback or session teardown (`forceAmbient`).
+  if (muted && !forceAmbient && audioSession.type === "playback") return;
   const target = muted ? "ambient" : "playback";
   if (audioSession.type !== target) {
     try {
@@ -644,7 +651,11 @@ function dispatchActionToActiveOwner(detail: NativeMediaActionDetail): void {
         owner.handlers.onPause();
         break;
       case "toggle":
-        if (owner.handlers.onToggle) owner.handlers.onToggle();
+        if (isAndroid && owner.backgroundPlay && document.hidden && !owner.pipActive) {
+          // Use the explicit media-session path: a normal UI toggle cannot revive an inactive surface.
+          if (owner.handlers.getVideo()?.paused ?? !owner.playing) owner.handlers.onPlay();
+          else owner.handlers.onPause();
+        } else if (owner.handlers.onToggle) owner.handlers.onToggle();
         else if (owner.playing) owner.handlers.onPause();
         else owner.handlers.onPlay();
         break;
@@ -917,7 +928,8 @@ function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean, 
   }
   const owner = activeOwner;
   const bg = owner ? owner.backgroundPlay : backgroundPlay;
-  const iosDigest = `1:${bg ? 1 : 0}:0:${buffering ? 1 : 0}`;
+  const iosPip = owner ? owner.pipActive : false;
+  const iosDigest = `1:${bg ? 1 : 0}:0:${buffering ? 1 : 0}:${iosPip ? 1 : 0}`;
   let waitTask: Promise<void>;
   if (!forceSync && iosDigest === lastIosSyncDigest && iosNativeSessionActive && iosPlaybackApplied) {
     waitTask = iosNativeIpcTail;
@@ -940,6 +952,7 @@ function syncIosPlaybackActivation(backgroundPlay: boolean, forceSync: boolean, 
       backgroundPlay: bg,
       muted: false,
       buffering,
+      pipActive: iosPip,
       artworkKey: owner?.artwork?.key ?? "",
       artworkBase64: undefined,
     };
@@ -1009,13 +1022,17 @@ function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition 
       // transitions to native AVAudioSession so 1.5s position ticks never spam IPC.
       const iosBuffering = owner.playing && !owner.muted && owner.buffering;
       const iosPip = owner.pipActive;
-      const iosDigest = `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}:${iosBuffering ? 1 : 0}:${iosPip ? 1 : 0}`;
-      if (iosDigest !== lastIosSyncDigest) {
+      const inProcessNative = isIosNativeUnderlayActive();
+      const dur = safeDuration(owner.duration);
+      const pos = safePosition(owner.position, dur);
+      const rate = safeRate(owner.playbackRate);
+      const iosDigest = inProcessNative
+        ? `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}:${iosBuffering ? 1 : 0}:${iosPip ? 1 : 0}|${owner.title}\0${owner.artist}\0${Math.round(dur)}\0${rate.toFixed(2)}\0${owner.canPrev ? 1 : 0}:${owner.canNext ? 1 : 0}`
+        : `${owner.playing ? 1 : 0}:${owner.backgroundPlay ? 1 : 0}:${owner.muted ? 1 : 0}:${iosBuffering ? 1 : 0}:${iosPip ? 1 : 0}`;
+      if (iosDigest !== lastIosSyncDigest || (inProcessNative && forcePosition)) {
         lastIosSyncDigest = iosDigest;
         iosNativeSessionActive = true;
-        if (owner.muted && !iosPip) iosPlaybackApplied = false;
-        const dur = safeDuration(owner.duration);
-        const pos = safePosition(owner.position, dur);
+        if (owner.muted && !iosPip && !inProcessNative) iosPlaybackApplied = false;
         const payload: NativeMediaSessionState = {
           title: owner.title,
           artist: owner.artist,
@@ -1023,7 +1040,7 @@ function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition 
           playing: owner.playing,
           positionMs: Math.round(pos * 1000),
           durationMs: Math.round(dur * 1000),
-          playbackRate: safeRate(owner.playbackRate),
+          playbackRate: rate,
           canPrev: owner.canPrev,
           canNext: owner.canNext,
           backgroundPlay: owner.backgroundPlay,
@@ -1125,6 +1142,7 @@ function syncNativeSession(owner: OwnerState, immediate: boolean, forcePosition 
       canPrev: owner.canPrev,
       canNext: owner.canNext,
       backgroundPlay: owner.backgroundPlay,
+      resumeAvailable: owner.androidPaused,
       artworkKey: artKey,
       forcePosition,
       labels,
@@ -1221,6 +1239,7 @@ function computeOwnerStateDigest(owner: OwnerState): string {
     owner.autoPip ? 1 : 0,
     owner.pipActive ? 1 : 0,
     owner.bgKeepAlive ? 1 : 0,
+    owner.androidPaused ? 1 : 0,
     owner.artwork?.key ?? "",
   ].join("\0");
 }
@@ -1329,7 +1348,7 @@ function finalizeMediaSessionTeardown(): void {
   iosPendingUnmuteLegacy = false;
   activeIosAudioPreps.clear();
   lastIosSyncDigest = "";
-  syncIosWebAudioSession(true);
+  syncIosWebAudioSession(true, true);
   if (isIos && hadIosSession && hasTauriInvoke()) {
     void enqueueIosNativeIpc(() => invoke("clear_native_media_session"));
   }
@@ -1422,6 +1441,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   const [webPip, setWebPip] = useState(() => isVideoInWebPip(options.getVideo()));
   const [bgKeepAlive, setBgKeepAlive] = useState(false);
   const bgKeepAliveRef = useRef(false);
+  // A paused Android card owns transport controls, not permission to load or auto-resume media.
+  const pausedAndroidKey = useRef<string | null>(null);
   const bgPauseTimerRef = useRef<number | null>(null);
   const releaseGraceTimerRef = useRef<number | null>(null);
   const rateDebounceTimerRef = useRef<number | null>(null);
@@ -1524,6 +1545,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
   );
 
   const releaseBackgroundKeepAlive = () => {
+    pausedAndroidKey.current = null;
     clearBgPauseTimer();
     recentPlayingAtRef.current = 0;
     stoppedHiddenRef.current = true;
@@ -1534,6 +1556,34 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     setBgKeepAlive(false);
     releaseMediaSession(ownerId);
   };
+
+  const armBackgroundPause = () => {
+    if (bgPauseTimerRef.current !== null || typeof window === "undefined") return;
+    const key = latest.current.mediaKey;
+    bgPauseTimerRef.current = window.setTimeout(() => {
+      bgPauseTimerRef.current = null;
+      const cur = latest.current;
+      if (!document.hidden || !bgKeepAliveRef.current || activeOwner?.ownerId !== ownerId
+        || cur.mediaKey !== key || !cur.active || !cur.backgroundPlay) return;
+      const video = cur.getVideo();
+      if (isInAnyPip(video) || (video ? !video.paused && !video.ended : cur.playing)) return;
+      if (isAndroid && video && !video.ended && isVideoPlayWanted(video)) {
+        // Recovery window expired. Stop loading, but leave explicit Play available.
+        activeOwner.handlers.onPause();
+      } else {
+        releaseBackgroundKeepAlive();
+      }
+    }, BG_PAUSE_GRACE_MS);
+  };
+
+  useEffect(() => {
+    if (!isAndroid || typeof window === "undefined") return;
+    const onSleep = () => {
+      if (activeOwner?.ownerId === ownerId && document.hidden) releaseBackgroundKeepAlive();
+    };
+    window.addEventListener(SLEEP_TIMER_FIRED_EVENT, onSleep);
+    return () => window.removeEventListener(SLEEP_TIMER_FIRED_EVENT, onSleep);
+  }, [ownerId]);
 
   // Keep MediaSession ownership aligned across native Android PiP enter/exit/dismiss transitions.
   useEffect(() => subscribeNativePip(({ active: pipActive, dismissed }) => {
@@ -1563,6 +1613,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       const hidden = document.hidden;
       if (hidden) {
         const cur = latest.current;
+        if (pausedAndroidKey.current === cur.mediaKey && cur.active && cur.backgroundPlay) return;
         const video = cur.getVideo();
         const inPip = isVideoInWebPip(video) || (isNativePipActive() && cur.active);
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -1578,6 +1629,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
           activeOwner.bgKeepAlive = bgKeepAliveRef.current;
         }
         if (bgKeepAliveRef.current) {
+          if (isAndroid && !inPip && video?.paused && isVideoPlayWanted(video)) armBackgroundPause();
           syncNativeBgActive(true);
         }
         setBgKeepAlive(bgKeepAliveRef.current);
@@ -1588,6 +1640,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         setDocHidden(true);
       } else {
         clearBgPauseTimer();
+        pausedAndroidKey.current = null;
         bgKeepAliveRef.current = false;
         stoppedHiddenRef.current = false;
         if (isIos) {
@@ -1614,7 +1667,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     || (webPip && options.active);
   const sessionEnabled = options.active
     && !stoppedHiddenRef.current
-    && (!docHidden || inPip || (options.backgroundPlay && bgKeepAlive));
+    && (!docHidden || inPip || (options.backgroundPlay && (bgKeepAlive || pausedAndroidKey.current === options.mediaKey)));
 
   const buildOwnerState = (): OwnerState => {
     const cur = latest.current;
@@ -1623,6 +1676,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
     const pos = safePosition(video?.currentTime ?? 0, dur);
     const rate = safeRate(video?.playbackRate ?? cur.playbackRate ?? 1);
     const isPlaying = video ? (!video.paused && !video.ended) : Boolean(cur.playing);
+    const androidPaused = pausedAndroidKey.current === cur.mediaKey;
     const isBuffering = Boolean(isPlaying && (!video || video.readyState < 3));
     const rawMuted = video ? isVideoEffectivelyMuted(video) : Boolean(cur.muted);
     const isMuted = isIos && isIosAudioPrepPending() && !cur.muted && (!video || video.volume > VOLUME_MUTE_EPSILON) ? false : rawMuted;
@@ -1642,28 +1696,58 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       position: pos,
       duration: dur,
       playbackRate: rate,
-      canPrev: Boolean(cur.canPrev && cur.onPrev),
-      canNext: Boolean(cur.canNext && cur.onNext),
+      canPrev: !androidPaused && Boolean(cur.canPrev && cur.onPrev),
+      canNext: !androidPaused && Boolean(cur.canNext && cur.onNext),
       backgroundPlay: cur.backgroundPlay,
       autoPip: Boolean(cur.autoPip),
       pipActive: isInAnyPip(video),
       bgKeepAlive: bgKeepAliveRef.current,
+      androidPaused,
       artwork: artworkRef.current.mediaKey === cur.mediaKey ? artworkRef.current.art : null,
       handlers: {
         getVideo: () => latest.current.getVideo(),
-        onPlay: () => latest.current.onPlay(),
+        onPlay: () => {
+          const current = latest.current;
+          if (isAndroid && document.hidden && !isInAnyPip(current.getVideo())) {
+            if (!current.active || !current.backgroundPlay || stoppedHiddenRef.current
+              || current.mediaKey !== cur.mediaKey || activeOwner?.ownerId !== ownerId) return;
+            if (consumeExpiredSleepTimer()) return;
+            pausedAndroidKey.current = null;
+            bgKeepAliveRef.current = true;
+            activeOwner.bgKeepAlive = true;
+            setBgKeepAlive(true);
+            syncNativeBgActive(true);
+            armBackgroundPause();
+          }
+          current.onPlay();
+        },
         onPause: () => {
           recentPlayingAtRef.current = 0;
-          latest.current.onPause();
-          if (typeof document !== "undefined" && document.hidden && !isInAnyPip(latest.current.getVideo())) {
+          const current = latest.current;
+          current.onPause();
+          const video = current.getVideo();
+          if (typeof document === "undefined" || !document.hidden || isInAnyPip(video)) return;
+          if (isAndroid && current.backgroundPlay && current.active && video && !video.ended
+            && activeOwner?.ownerId === ownerId && current.mediaKey === cur.mediaKey) {
+            clearBgPauseTimer();
+            pausedAndroidKey.current = current.mediaKey;
+            bgKeepAliveRef.current = false;
+            setBgKeepAlive(false);
+            // Publish before WebView timers sleep, even if the element was already paused.
+            activeOwner = buildOwnerState();
+            publishOwner(activeOwner, true, "state");
+          } else {
             releaseBackgroundKeepAlive();
           }
         },
         onToggle: latest.current.onToggle ? () => latest.current.onToggle?.() : undefined,
         onPrev: latest.current.onPrev ? () => latest.current.onPrev?.() : undefined,
         onNext: latest.current.onNext ? () => latest.current.onNext?.() : undefined,
-        onSeekTo: (seconds: number) => latest.current.onSeekTo(seconds),
+        onSeekTo: (seconds: number) => {
+          if (pausedAndroidKey.current === null) latest.current.onSeekTo(seconds);
+        },
         onStop: () => {
+          pausedAndroidKey.current = null;
           clearBgPauseTimer();
           recentPlayingAtRef.current = 0;
           if (typeof document !== "undefined" && document.hidden) {
@@ -1684,6 +1768,7 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
       releaseGraceTimerRef.current = null;
     }
     if (!sessionEnabled) {
+      pausedAndroidKey.current = null;
       clearRateDebounce();
       lastNonRateSyncSigRef.current = "";
       // Short foreground tab switches defer tearing down native MediaSession / PiP / artwork
@@ -1961,17 +2046,8 @@ export function useMediaSession(options: UseMediaSessionOptions): void {
         } else if (!isVideoPlayWanted(video)) {
           releaseBackgroundKeepAlive();
           return;
-        } else if (bgPauseTimerRef.current === null && typeof window !== "undefined") {
-          bgPauseTimerRef.current = window.setTimeout(() => {
-            bgPauseTimerRef.current = null;
-            if (typeof document === "undefined" || !document.hidden) return;
-            const curVideo = latest.current.getVideo();
-            if (isInAnyPip(curVideo)) return;
-            const stillPlaying = curVideo ? (!curVideo.paused && !curVideo.ended) : Boolean(latest.current.playing);
-            if (!stillPlaying && bgKeepAliveRef.current) {
-              releaseBackgroundKeepAlive();
-            }
-          }, BG_PAUSE_GRACE_MS);
+        } else {
+          armBackgroundPause();
         }
       } else {
         clearBgPauseTimer();

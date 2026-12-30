@@ -33,14 +33,15 @@
 
 .win-quick-source-btn {
   width: 100%;
-  min-height: 28px;
-  padding: 4px 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
   border-radius: 10px;
   display: flex;
   align-items: center;
   text-align: left;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--p-mut);
   background: transparent;
 }
@@ -51,7 +52,9 @@
 }
 
 .win-quick-source-btn.is-active {
-  background: color-mix(in srgb, var(--p-primary) 13%, transparent);
-  color: var(--p-on);
-  font-weight: 600;
+  background: var(--p-pc);
+  border-color: var(--ios-edge);
+  border-color: color-mix(in srgb, var(--p-accent) 36%, var(--ios-edge));
+  color: var(--p-on-pc);
+  font-weight: var(--hg-fw-600, 600);
 }

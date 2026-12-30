@@ -250,7 +250,7 @@ node /tmp/hghubx-sdk/scripts/pack-source.mjs --check-package ./out/com.example.m
 | `home: true` | `home({ page, size })` | 客户端「检测」默认调它，第 1 页必须返回 ≥ 1 条；翻页越界须返回 `items: []` |
 | `search: true` | `search({ q, page, size, kind })` | 必须回传 `keyword: q`；纯图文源默认接收 `kind: "post"`；混合站若在视频结果混排帖子须标注 `kind: "post"` 并启用 `posts: true`；仅当上游乱码词兜底吐热榜时加本地过滤，避免误杀演员/别名命中 |
 | `detail.episodes: true` | `detail({ id })` | 仅在线视频源必选（纯图文源可省略）；`episodes[].ep_num` 是从 1 起始的正整数集号；未知 ID 必须 `throw`，禁回退第 1 条 |
-| `playback.hls` 或 `mp4: true` | `playback({ id, ep })` | 仅在线视频源必选（纯图文源可省略）；按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
+| `playback.hls`/`mp4`/`flv: true` | `playback({ id, ep })` | 仅在线视频源必选（纯图文源可省略）；按真实集号 `ep` 定位，越界集号必须 `throw` 禁静默夹紧；返回上游原始 `https://` 地址且 `hls`/`mp4`/`flv` 开关与实际流格式一致，禁拼 `/hls` 本地前缀 |
 | `catalog.categories: true` | `category({ cate, page, size, sort, order?, jsonOnly })`（可选 `categories()`） | 须在 `manifest.catalog.channels` 声明频道列表 `[{ id, label, icon? }]`（满足 `verify-source.mjs` 校验与频道展示）；另可实现可选 `categories()` 返回 `{ items: { id, name }[] }`，在标准版分类总览顶部额外展示「全部分类」；`category()` 只返回 `{ items, pagination }`；不支持专题须显式写 `"topics": false` |
 | `catalog.topics: true` | `topics()`、`topic({ slug, page, size })` | `TopicCard` 须有 `id`、`slug`、`title`、`cover`；`topic()` 返回 `{ topic, videos }` |
 | `catalog.tags: true` | `tags()`、`hotTags()`、`tagVideos({ tag, page, size, sort })` | `tagVideos` 收到的 `tag` 是 `TagItem.name`（显示名）而非 `slug`；`tags()` 建议填准 `video_count` |
@@ -301,6 +301,7 @@ HGhubX 插件运行在纯净 QuickJS ECMAScript 沙箱中（非 Node.js、非浏
 | `imageDecrypt` 解密后非有效图片 | `algorithm`、`key`、`iv` 或 `keyEncoding` 与上游不一致 | 对照 `probe-site.mjs` 第 `[3]` 节内存试解结果核对密钥与编码 |
 | 封面或播放域名未声明在 `mediaOrigins` | 封面、子清单、密钥或分片跳转到了未登记的 CDN 域名 | 将报错列出的域名（或 `https://*.主域`）加入 `manifest.network.mediaOrigins` |
 | 播放真链探活失败（403/404/非 `#EXTM3U`） | 拿到的是 HTML 播放页、坏线路或缺少防盗链 `Referer` | 返回真实上游 `.m3u8`/`.mp4`；需防盗链时在 `playback()` 返回 `headers: { Referer }` |
+| 取播放地址成功，主清单、子清单或分片仍返回 403 | 播放地址需要本次请求下发的会话 Cookie，或中途已跨域 | 在同一次 `playback()` 内等待原生会话请求完成，核对签发源、路径、过期时间及逐跳重定向；分别验证三层请求，不记录 Cookie 或完整 URL。见[播放方法](methods.md)。 |
 | 冷沙箱 `detail()` 失败或未知 ID 未抛错 | 依赖内存缓存建立映射，或未检查上游错误信封/空列表 | 改用稳定数字 ID / 持久化分桶映射；空列表或 `status === 0` 时 `throw makeUserError(...)` |
 | `home` 第 2 页与第 1 页重复或翻页死循环 | 分页参数名写错（`page`/`pg`/`p`），或越界页未拦截 | 对照 `probe-site.mjs` 实测分页参数，并在 `page > pages` 时返回 `items: []` |
 | 乱码词搜索返回大量结果 | 上游无命中时兜底返回热榜/最新列表 | 在 `search()` 中限定搜索结果容器并做相关性过滤，无匹配返回 `items: []` |

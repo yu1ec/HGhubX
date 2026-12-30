@@ -114,11 +114,19 @@ export function SearchTags({ active }: { active: boolean }) {
   const safeBatch = batch % batchCount;
   const visible = available.slice(safeBatch * batchSize, (safeBatch + 1) * batchSize);
 
+  const actionMinHeight = isMobile ? "min-h-11" : "min-h-9";
+
   return <Surface role="region" aria-label={tr("search.popularGenres")} aria-busy={loading}
     className="mt-4 rounded-(--r-md) bg-s2 p-3.5 a-rise">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IFireF size={15} className="text-primary" />{tr("search.popularGenres")}</h2>
-      <Button onClick={() => push({ kind: "tags" })} className="-mr-2 px-2 inline-flex items-center justify-end min-h-9 text-[12px] text-primary font-semibold pressable">{tr("search.allTags")}</Button>
+      <div className="flex items-center gap-1 -mr-2">
+        <Button onClick={() => void load(true)} disabled={loading} aria-label={tr("search.refreshGenres")}
+          className={`px-2 ${actionMinHeight} inline-flex items-center gap-1 text-[12px] text-mut pressable`}>
+          {loading ? <Loader className="w-3 h-3" /> : <IRefresh size={13} />}{loading ? tr("common.loading") : tr("common.refresh")}
+        </Button>
+        <Button onClick={() => push({ kind: "tags" })} className={`px-2 inline-flex items-center justify-end ${actionMinHeight} text-[12px] text-primary font-semibold pressable`}>{tr("search.allTags")}</Button>
+      </div>
     </div>
     {error && <p role="status" className="mt-2 text-[12px] text-mut break-words">
       {totalLoaded > 0 ? tr("search.refreshFailedKeepingLoadedGenres") : tr("search.tagsHaveNotLoadedYet")}{error}
@@ -138,13 +146,9 @@ export function SearchTags({ active }: { active: boolean }) {
         {totalLoaded > 0 ? tr("search.allPopularGenresAreBlockedAdjust") : tr("search.noAvailableTags")}
       </p>
     ))}
-    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-      <Button onClick={() => void load(true)} disabled={loading} aria-label={tr("search.refreshGenres")}
-        className="-ml-2 px-2 min-h-9 inline-flex items-center gap-1 text-[12px] text-mut pressable">
-        {loading ? <Loader className="w-3 h-3" /> : <IRefresh size={13} />}{loading ? tr("common.loading") : tr("common.refresh")}
-      </Button>
-      {count > batchSize && <Button onClick={() => setBatch(value => (value + 1) % batchCount)}
-        className="-mr-2 px-2 min-h-9 inline-flex items-center justify-end text-[12px] text-primary pressable">{tr("authors.shuffle")}</Button>}
-    </div>
+    {count > batchSize && <div className="mt-2.5 flex items-center justify-end">
+      <Button onClick={() => setBatch(value => (value + 1) % batchCount)}
+        className={`-mr-2 px-2 ${actionMinHeight} inline-flex items-center justify-end text-[12px] text-primary font-semibold pressable`}>{tr("authors.shuffle")}</Button>
+    </div>}
   </Surface>;
 }

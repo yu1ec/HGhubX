@@ -9,23 +9,26 @@ pub(super) const MIRROR_MAX: usize = 20;
 const RECOMMENDED_MAX: usize = 20;
 
 /// Only origins actually returned by each source's `discoverMirrors` enter its scoped set.
-static TRUSTED_MIRRORS: Lazy<RwLock<HashMap<String, Vec<String>>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+static TRUSTED_MIRRORS: Lazy<RwLock<HashMap<String, Vec<String>>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+static UNSUPPORTED_MIRRORS: Lazy<RwLock<HashSet<String>>> = Lazy::new(|| RwLock::new(HashSet::new()));
+
+fn active_mirror_key() -> Option<String> {
+    crate::source::store_arc()
+        .active_snapshot()
+        .map(|s| format!("{}@{}@{}", s.package.manifest.id, s.package.manifest.version, s.package.code_sha256()))
+}
+
+pub(super) fn active_mirrors_unsupported() -> bool {
+    active_mirror_key().is_some_and(|k| UNSUPPORTED_MIRRORS.read().ok().is_some_and(|s| s.contains(&k)))
+}
 
 fn remember_published(items: &[Value]) {
     let scope = crate::source::active_source_id();
-    let mut all = TRUSTED_MIRRORS
-        .write()
-        .unwrap_or_else(|error| error.into_inner());
+    let mut all = TRUSTED_MIRRORS.write().unwrap_or_else(|error| error.into_inner());
     let known = all.entry(scope).or_default();
-    for origin in items
-        .iter()
-        .filter_map(|item| item.get("url").and_then(Value::as_str))
-    {
+    for origin in items.iter().filter_map(|item| item.get("url").and_then(Value::as_str)) {
         if !known.iter().any(|value| value == origin) {
-            if known.len() >= 256 {
-                known.remove(0);
-            }
+            if known.len() >= 256 { known.remove(0); }
             known.push(origin.to_owned());
         }
     }
@@ -33,20 +36,12 @@ fn remember_published(items: &[Value]) {
 
 pub fn is_trusted_mirror(origin: &str) -> bool {
     let scope = crate::source::active_source_id();
-    TRUSTED_MIRRORS
-        .read()
-        .ok()
-        .and_then(|all| all.get(&scope).map(|known| known.iter().any(|value| value == origin)))
-        .unwrap_or(false)
+    TRUSTED_MIRRORS.read().ok().and_then(|all| all.get(&scope).map(|known| known.iter().any(|value| value == origin))).unwrap_or(false)
 }
 
 pub fn trusted_mirrors_snapshot() -> Vec<String> {
     let scope = crate::source::active_source_id();
-    TRUSTED_MIRRORS
-        .read()
-        .ok()
-        .and_then(|all| all.get(&scope).cloned())
-        .unwrap_or_default()
+    TRUSTED_MIRRORS.read().ok().and_then(|all| all.get(&scope).cloned()).unwrap_or_default()
 }
 
 pub fn fixed() -> Value {
@@ -59,68 +54,52 @@ pub fn fixed() -> Value {
 }
 
 pub fn is_fixed(url: &str) -> bool {
-    crate::source::active_origins()
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(url))
+    crate::source::active_origins().iter().any(|known| known.eq_ignore_ascii_case(url))
 }
 
 /// Ask the active QuickJS source plugin to discover mirrors (if implemented).
 pub async fn mirrors() -> Result<Value, String> {
-    let raw = crate::source::invoke_active("discoverMirrors", json!({}), None, None).await?;
+    let key = active_mirror_key();
+    let raw = match crate::source::invoke_active("discoverMirrors", json!({}), None, None).await {
+        Ok(v) => v,
+        Err(err) => {
+            if err.starts_with("SRC_UNSUPPORTED:") {
+                if let (Some(k), Ok(mut set)) = (key, UNSUPPORTED_MIRRORS.write()) {
+                    if set.len() >= 64 { set.clear(); }
+                    set.insert(k);
+                }
+            }
+            return Err(err);
+        }
+    };
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     if let Some(arr) = raw.get("items").and_then(Value::as_array) {
         for entry in arr {
-            let Some(url_str) = entry.get("url").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(origin) = crate::net::normalize_base(url_str) else {
-                continue;
-            };
+            let Some(origin) = entry.get("url").and_then(Value::as_str).and_then(crate::net::normalize_base) else { continue; };
             if items.len() < MIRROR_MAX && seen.insert(origin.clone()) {
-                let host = url::Url::parse(&origin)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let name = entry
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| host.clone());
+                let host = url::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+                let name = entry.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| host.clone());
                 items.push(json!({ "name": name, "host": host, "url": origin }));
             }
         }
     }
-    if !items.is_empty() {
-        remember_published(&items);
-    }
+    if !items.is_empty() { remember_published(&items); }
     let mut recommended = Vec::new();
     let mut rec_seen = HashSet::new();
     if let Some(cur) = crate::net::normalize_base(&crate::net::base()) {
-        if let Some(host) = url::Url::parse(&cur)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
-        {
+        if let Some(host) = url::Url::parse(&cur).ok().and_then(|u| u.host_str().map(str::to_owned)) {
             rec_seen.insert(cur.clone());
             recommended.push(json!({ "url": cur, "host": host }));
         }
     }
     for item in &items {
-        if recommended.len() >= RECOMMENDED_MAX {
-            break;
-        }
+        if recommended.len() >= RECOMMENDED_MAX { break; }
         if let Some(origin) = item.get("url").and_then(Value::as_str) {
-            if rec_seen.insert(origin.to_owned()) {
-                recommended.push(item.clone());
-            }
+            if rec_seen.insert(origin.to_owned()) { recommended.push(item.clone()); }
         }
     }
-    let source_label = raw
-        .get("source")
-        .and_then(Value::as_str)
-        .unwrap_or("plugin")
-        .to_string();
+    let source_label = raw.get("source").and_then(Value::as_str).unwrap_or("plugin").to_string();
     Ok(json!({
         "source": source_label,
         "script": raw.get("script").and_then(Value::as_str).unwrap_or(""),
@@ -132,9 +111,7 @@ pub async fn mirrors() -> Result<Value, String> {
 }
 
 pub async fn verify_published_origin(origin: &str) -> Result<bool, String> {
-    if is_fixed(origin) || is_trusted_mirror(origin) {
-        return Ok(true);
-    }
+    if is_fixed(origin) || is_trusted_mirror(origin) { return Ok(true); }
     let _ = mirrors().await?;
     Ok(is_trusted_mirror(origin))
 }

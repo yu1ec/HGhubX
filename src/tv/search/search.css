@@ -1,119 +1,229 @@
-/* Single source of truth for TV Search (all lengths scale with the 960 x 540 TV root). */
+/* Keep the header clear of the global source switcher. */
 .tv-search-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .75rem;
-  padding: .25rem 14.5rem .65rem 0;
+  padding: .2rem 14.5rem .85rem 0;
 }
 .tv-search-head h1 { margin: 0; }
+.tv-search-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.1rem;
+  padding: .24rem .75rem;
+  border-radius: 2rem;
+  font-size: .9rem;
+}
+.tv-search-scope-cue { margin-left: .55rem; }
+.tv-search-scope-btn:not(:focus) .tv-search-scope-cue { color: var(--tv-accent); }
+
 .tv-search-sync-badge {
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
-  padding: .16rem .65rem;
-  border-radius: 999px;
-  background: var(--tv-accent-bg);
-  border: 1px solid rgba(96, 205, 255, .42);
-  color: var(--tv-accent-fg);
-  font-size: .82rem;
-  font-weight: 600;
+  color: var(--tv-muted);
+  font-size: .84rem;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
-.tv-search-sync-badge.is-error {
-  background: var(--tv-danger-bg);
-  border-color: var(--tv-danger-border);
-  color: #fecdd3;
+.tv-search-sync-badge::before {
+  content: "";
+  flex: none;
+  width: .38rem;
+  height: .38rem;
+  margin-right: .42rem;
+  border-radius: 50%;
+  background: var(--tv-accent);
 }
-.tv-search-sync-error {
-  display: inline-flex;
+.tv-search-sync-badge.is-error { color: var(--tv-danger); overflow-wrap: break-word; }
+.tv-search-sync-badge.is-error::before { background: currentColor; }
+.tv-search-sync-error, .tv-search-cross-fail {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .5rem;
+  min-width: 0;
+  word-break: break-word;
 }
-.tv-search-sync-error button {
+.tv-search-cross-fail { margin-bottom: .55rem; }
+.tv-search-sync-error button, .tv-search-cross-fail button {
   min-height: 2rem;
   padding: .22rem .75rem;
-  font-size: .84rem;
+  font-size: .85rem;
 }
 
+/* One sticky keypad. The results follow the existing page scroller. */
 .tv-search-layout {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr);
-  gap: 1.5rem;
+  grid-template-columns: 16.75rem minmax(0, 1fr);
+  grid-gap: .95rem;
   align-items: start;
 }
-.tv-search-input { position: sticky; top: 0; }
-.tv-search-query {
-  display: block;
-  min-height: 2.8rem;
-  padding: .55rem .68rem;
-  margin-bottom: .55rem;
+.tv-search-input {
+  position: sticky;
+  top: 0;
+  min-width: 0;
+  padding: .72rem;
+  border-radius: var(--tv-radius-lg);
   border: 1px solid var(--tv-border);
+  background: var(--tv-surface-solid);
+}
+.tv-search-query-wrap {
+  display: flex;
+  align-items: center;
+  min-height: 2.65rem;
+  padding: .2rem .65rem;
+  border: 1.5px solid var(--tv-border);
   border-radius: var(--tv-radius-sm);
-  font-size: 1.38rem;
-  font-weight: 600;
-  letter-spacing: .04em;
-  overflow-wrap: break-word;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  background: var(--tv-bg);
+}
+.tv-search-query-wrap[data-filled="true"] {
+  border-color: var(--tv-accent-border);
+}
+.tv-search-query-wrap:focus-within {
+  border-color: var(--tv-accent);
+  background: #131922;
+  box-shadow: 0 0 0 .14rem rgba(96, 205, 255, .36);
+}
+.tv-search-query-wrap svg {
+  flex: none;
+  width: 1.18rem;
+  height: 1.18rem;
+  margin-right: .45rem;
+  color: var(--tv-accent);
+}
+.tv-search-query {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  padding: .22rem 0;
+  background: transparent;
   color: var(--tv-fg);
-  background: rgba(255, 255, 255, .06);
+  font: inherit;
+  font-size: 1.18rem;
+  font-weight: var(--hg-fw-600, 600);
+  letter-spacing: .04em;
+  outline: none;
+}
+.tv-search-query:focus {
+  color: #fff;
+  box-shadow: inset 0 -2px 0 var(--tv-accent);
+}
+.tv-search-query::placeholder {
+  color: var(--tv-muted);
+  font-size: .96rem;
+  font-weight: var(--hg-fw-500, 500);
+  letter-spacing: 0;
 }
 .tv-search-hint {
-  margin: 0 0 .65rem;
-  font-size: .82rem;
-  line-height: 1.4;
+  margin: .42rem .1rem .65rem;
+  font-size: .8rem;
+  line-height: 1.32;
   color: var(--tv-muted);
 }
 .tv-search-keyboard {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: .45rem;
+  grid-gap: .36rem;
 }
 .tv-search-keyboard button {
   min-width: 0;
-  min-height: 2.5rem;
-  padding: .2rem;
-  font-size: 1rem;
-  border-radius: .45rem;
+  min-height: 2.1rem;
+  padding: .1rem;
+  font-size: 1.04rem;
+  font-weight: var(--hg-fw-600, 600);
+  border-radius: .46rem;
+  font-variant-numeric: tabular-nums;
+  transition: none;
+}
+.tv-search-keyboard button:not(:focus) {
+  background: var(--tv-surface);
+  border-color: rgba(255, 255, 255, .045);
+}
+.tv-search-keyboard .tv-key-number:not(:focus) {
+  background: var(--tv-accent-bg);
+  color: var(--tv-accent);
 }
 .tv-search-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: .65rem;
-  margin: .65rem 0;
+  gap: .5rem;
+  margin-top: .65rem;
 }
-.tv-search-actions button { min-height: 2.5rem; padding: .45rem .8rem; }
+.tv-search-actions button { min-height: 2.25rem; padding: .35rem .75rem; }
+.tv-search-input .tv-search-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: .24rem;
+  font-size: .92rem;
+}
+.tv-search-input .tv-search-actions button:not(:focus) {
+  background: var(--tv-bg);
+  border-color: var(--tv-border);
+}
+.tv-search-input .tv-search-actions svg {
+  width: 1.08rem;
+  height: 1.08rem;
+  margin-right: .34rem;
+}
+.tv-search-input button:focus {
+  color: var(--tv-focus-fg);
+  background: var(--tv-focus-bg);
+  box-shadow: 0 0 0 .1rem var(--tv-focus-bg);
+}
 
 .tv-search-results { min-width: 0; }
+.tv-search-results > .tv-status:only-child {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22rem;
+  padding: 2rem;
+  border: 1px solid var(--tv-border);
+  border-radius: var(--tv-radius-lg);
+  text-align: center;
+  background: var(--tv-surface-solid);
+}
 .tv-search-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem .9rem;
-  padding: .65rem;
+  grid-gap: 1rem .8rem;
+  padding: .75rem .3rem;
+  margin-top: -.75rem;
 }
-.tv-search-grid .tv-card { width: 100%; min-width: 0; }
-.tv-search-grid .tv-card strong,
-.tv-search-grid .tv-card-title {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: break-word;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-  min-height: 2.7em;
+.tv-search-grid .tv-card {
+  background: var(--tv-surface-solid);
+  border-radius: var(--tv-radius-md);
+  padding-bottom: .4rem;
 }
+.tv-search-grid .tv-card-art { border-radius: var(--tv-radius-md) var(--tv-radius-md) 0 0; }
+.tv-search-grid .tv-card strong {
+  margin: .4rem .5rem .16rem;
+  font-size: .94rem;
+  line-height: 1.3;
+  height: 2.6em;
+}
+.tv-search-grid .tv-card small {
+  margin: 0 .5rem;
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+}
+.tv-search-grid .tv-neutral { flex-direction: column; }
+.tv-search-grid .tv-neutral svg { width: 2rem; height: 2rem; margin-bottom: .45rem; }
+.tv-search-grid .tv-card:focus {
+  background: var(--tv-focus-bg);
+  box-shadow: 0 0 0 .16rem var(--tv-focus-bg);
+}
+.tv-search-grid .tv-card:focus .tv-card-art { box-shadow: none; }
 .tv-search-grid .tv-card:focus strong,
-.tv-search-grid .tv-card:focus .tv-card-title { color: #fff; }
-.tv-search .tv-muted { color: var(--tv-muted); font-size: .89rem; }
-.tv-search-status { color: var(--tv-muted); font-size: .89rem; margin: .35rem 0; }
-.tv-search-status p { margin: .15rem 0; }
+.tv-search-grid .tv-card:focus small { color: var(--tv-focus-fg); }
 
-/* Chrome 60-83 legacy flex-gap fallbacks for Search */
+/* Pre-Grid widths and row wrapping live in tv.css. */
 html[data-legacy-flex-gap] .tv-search-head > * + * { margin-left: .75rem; }
-html[data-legacy-flex-gap] .tv-search-sync-badge > * + *,
-html[data-legacy-flex-gap] .tv-search-sync-error > * + * { margin-left: .4rem; }
-html[data-legacy-flex-gap] .tv-search-actions > button { margin-right: .65rem; margin-bottom: .45rem; }
+html[data-legacy-flex-gap] .tv-search-sync-error > * + *,
+html[data-legacy-flex-gap] .tv-search-cross-fail > * + *,
+html[data-legacy-flex-gap] .tv-search-actions > button + button { margin-left: .5rem; }

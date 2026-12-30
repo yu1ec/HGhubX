@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "./ios/controls";
 import { IChevL, IChevR } from "./icons";
 import { tr } from "../i18n";
@@ -89,7 +89,9 @@ export type HorizontalShelfProps = {
  * Shared horizontal scroll shelf with desktop hover/focus prev/next arrows,
  * dynamic edge fade masks, and Shift+Wheel horizontal scrolling without permanent non-passive listeners.
  */
-export function HorizontalShelf({
+const REACTIVATION_MEASURE_DELAY_MS = 240;
+
+export const HorizontalShelf = memo(function HorizontalShelf({
   label,
   active = true,
   itemCount,
@@ -103,6 +105,7 @@ export function HorizontalShelf({
   const activeRef = useRef(active);
   activeRef.current = active;
   const dirtyRef = useRef(true);
+  const hasMeasuredRef = useRef(false);
   const [fade, setFade] = useState({ left: false, right: false });
 
   const sync = useCallback(() => {
@@ -113,6 +116,7 @@ export function HorizontalShelf({
       return;
     }
     dirtyRef.current = false;
+    hasMeasuredRef.current = true;
     const left = el.scrollLeft > 4;
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
     setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
@@ -137,23 +141,40 @@ export function HorizontalShelf({
     }
   }, []);
 
-  // Attach observers once per mounted shelf so tab switching does not churn ResizeObserver/MutationObserver.
+  // Disconnect ResizeObserver/MutationObserver while inactive/covered so offscreen shelves do not wake on layout changes.
+  // When returning to an already-measured tab, defer observer re-attachment past the 210ms tab slide to avoid Frame 1 reflows.
   useEffect(() => {
+    if (!active) return;
     const el = railRef.current;
     if (!el) return;
-    const onLayoutChange = () => {
-      dirtyRef.current = true;
-      scheduleSync();
+    let ro: ResizeObserver | null = null;
+    let mo: MutationObserver | null = null;
+    let deferTimer: number | null = null;
+    const attach = () => {
+      const onLayoutChange = () => {
+        dirtyRef.current = true;
+        scheduleSync();
+      };
+      ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onLayoutChange) : null;
+      ro?.observe(el);
+      mo = typeof MutationObserver !== "undefined" ? new MutationObserver(onLayoutChange) : null;
+      mo?.observe(el, { childList: true });
+      if (dirtyRef.current) scheduleSync();
     };
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onLayoutChange) : null;
-    ro?.observe(el);
-    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(onLayoutChange) : null;
-    mo?.observe(el, { childList: true });
+    if (hasMeasuredRef.current) {
+      deferTimer = window.setTimeout(() => {
+        deferTimer = null;
+        if (activeRef.current) attach();
+      }, REACTIVATION_MEASURE_DELAY_MS);
+    } else {
+      attach();
+    }
     return () => {
+      if (deferTimer !== null) window.clearTimeout(deferTimer);
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [scheduleSync]);
+  }, [active, scheduleSync]);
 
   useEffect(() => {
     dirtyRef.current = true;
@@ -161,13 +182,11 @@ export function HorizontalShelf({
   }, [itemCount, scheduleSync]);
 
   useEffect(() => {
-    if (active) {
-      if (dirtyRef.current) scheduleSync();
-    } else if (scrollRafRef.current !== null) {
+    if (!active && scrollRafRef.current !== null) {
       window.cancelAnimationFrame(scrollRafRef.current);
       scrollRafRef.current = null;
     }
-  }, [active, scheduleSync]);
+  }, [active]);
 
   useEffect(() => {
     const el = railRef.current;
@@ -186,7 +205,12 @@ export function HorizontalShelf({
   };
 
   return (
-    <div className={`ios-shelf-wrap ${bleed ? "" : "is-contained"} ${className}`.trim()}>
+    <div
+      className={`ios-shelf-wrap ${bleed ? "" : "is-contained"} ${className}`.trim()}
+      data-fade-left={fade.left ? "true" : undefined}
+      data-fade-right={fade.right ? "true" : undefined}
+      data-tab-swipe-ignore=""
+    >
       <div
         ref={railRef}
         className={`scroll-x ios-shelf-rail snap-x ${railClassName}`.trim()}
@@ -220,4 +244,4 @@ export function HorizontalShelf({
       </Button>
     </div>
   );
-}
+});

@@ -6,10 +6,13 @@ import {
   type CacheStatsReport,
   type LineItem,
   type LineState,
+  type ProxyMode,
+  type ProxyProbe,
   type ProxyState,
   type SourceStateSnapshot,
 } from "../shared/api/api";
-import { formatUserError } from "../shared/api/errorFormat";
+import { IFilm, ILayers, ILink, ISettings, IGlobe, IInfo } from "../shared/ui/icons";
+import { classifyApiError, formatUserError } from "../shared/api/errorFormat";
 import {
   clearPlaybackLog,
   formatLogSize,
@@ -39,17 +42,40 @@ import {
 } from "../shared/i18n";
 import { formatPackSize } from "../shared/i18n/packs";
 import { useContentPreferences } from "../shared/model/contentPreferences";
+import {
+  clampSleepMinutes,
+  clearSleepTimer,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_MAX_MINUTES,
+  SLEEP_TIMER_MIN_MINUTES,
+  SLEEP_TIMER_PRESETS,
+  sleepTimerActionKind,
+  useSleepTimer,
+} from "../shared/model/sleepTimer";
+import { useDanmakuConfig } from "../features/danmaku/danmakuStore";
+import { composeProxyDraft, parseProxyDraft } from "../features/settings/proxyUrl";
+import { BOLD_TEXT_PREFERENCES, useBoldText } from "../shared/lib/boldText";
 import { autoLineEnabled } from "../shared/network/autoLine";
 import { Logo } from "../shared/ui/icons";
 import { UsageAgreementText } from "../shared/ui/UsageAgreement";
 import { setTvDisplay, useTvDisplay } from "./display";
-import { lockTvSession, useTvPin } from "./pinLock";
+import {
+  lockTvSession,
+  setTvPinRelockMinutes,
+  TV_PIN_RELOCK_MAX_MINUTES,
+  TV_PIN_RELOCK_PRESETS,
+  useTvPin,
+} from "./pinLock";
 import { setPlaybackPreferences, TV_PLAYBACK_RATES, usePlaybackPreferences } from "./preferences";
 import { focusElement } from "./remote";
 import SettingsSourcesPanel from "./SettingsSourcesPanel";
 import TvLanInterconnect from "./TvLanInterconnect";
 import { TvPinSettingsModal, type TvPinModalMode } from "./TvPinGate";
 import { TvDanmakuSettingsModal } from "./TvDanmakuModal";
+import { EngineChoice } from "../features/playback/native/EngineChoice";
 import { useTvActions, useTvSource } from "./TvProvider";
 import { TvModal } from "./ui";
 import {
@@ -72,6 +98,10 @@ const GROUPS = [
   "about",
 ] as const;
 type SettingsGroup = (typeof GROUPS)[number];
+
+const GROUP_ICONS = {
+  playback: IFilm, sources: ILayers, sync: ILink, general: ISettings, network: IGlobe, about: IInfo,
+} as const;
 
 const GROUP_LABELS: Record<SettingsGroup, MessageKey> = {
   playback: N_("tv.settingsGroup.playbackDisplay"),
@@ -98,9 +128,12 @@ const REQUESTED_GROUP_MAP: Record<string, SettingsGroup> = {
   "局域网互联": "sync",
   "连接 TV": "sync",
   general: "general",
+  bold: "general",
+  boldText: "general",
   language: "general",
   pin: "general",
   tags: "general",
+  "字体加粗": "general",
   "语言": "general",
   "启动密码": "general",
   "标签屏蔽": "general",
@@ -201,6 +234,15 @@ export default memo(function SettingsPage({
 
   const [lines, setLines] = useState<LineState | null>(null);
   const [proxy, setProxy] = useState<ProxyState | null>(null);
+  const [proxyModeDraft, setProxyModeDraft] = useState<ProxyMode>("system");
+  const [proxyUrlDraft, setProxyUrlDraft] = useState("");
+  const [proxyUserDraft, setProxyUserDraft] = useState("");
+  const [proxyPassDraft, setProxyPassDraft] = useState("");
+  const [proxyProbe, setProxyProbe] = useState<ProxyProbe | null>(null);
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyError, setProxyError] = useState("");
+  const [customSleepMins, setCustomSleepMins] = useState(20);
+  const [blockedTagDraft, setBlockedTagDraft] = useState("");
   const [auto, setAuto] = useState(autoLineEnabled);
   const [sources, setSources] = useState<SourceStateSnapshot | null>(null);
   const [cacheInfo, setCacheInfo] = useState<CacheStatsReport | null>(null);
@@ -211,11 +253,14 @@ export default memo(function SettingsPage({
   const rootRef = useRef<HTMLDivElement>(null);
 
   const preferences = useContentPreferences();
+  const danmakuCfg = useDanmakuConfig();
   const display = useTvDisplay();
   const playback = usePlaybackPreferences();
+  const boldText = useBoldText();
   const pin = useTvPin();
   const updater = useTvUpdater();
   const playbackLog = usePlaybackLog();
+  const sleep = useSleepTimer();
 
   const showInfo = useCallback((text: string) => {
     setToast(text ? { text, isError: false } : null);
@@ -267,6 +312,13 @@ export default memo(function SettingsPage({
           if (current && token === generation) {
             setLines(l);
             setProxy(p);
+            const parsed = parseProxyDraft(p.url || "");
+            setProxyModeDraft(p.mode);
+            setProxyUrlDraft(parsed.address);
+            setProxyUserDraft(parsed.username);
+            setProxyPassDraft(parsed.password);
+            setProxyProbe(null);
+            setProxyError("");
             if (s) setSources(s);
           }
         })
@@ -457,17 +509,18 @@ export default memo(function SettingsPage({
       <header className="tv-page-heading"><h1>{tr("nav.settings")}</h1></header>
       <div ref={rootRef} className="tv-settings">
         <div className="tv-settings-groups" data-tv-region="settings-groups" data-tv-columns="1">
-          {GROUPS.map((id) => (
-            <button
+          {GROUPS.map((id) => {
+            const Icon = GROUP_ICONS[id];
+            return <button
               key={id}
               data-tv-focus={`settings-${id}`}
               aria-pressed={group === id}
               onClick={() => { setGroup(id); setToast(null); }}
             >
-              {tr(GROUP_LABELS[id])}
+              <Icon /><span>{tr(GROUP_LABELS[id])}</span>
               {id === "about" && hasUpdate && <span className="tv-badge">{tr("tv.new2")}</span>}
-            </button>
-          ))}
+            </button>;
+          })}
         </div>
 
         <section className="tv-settings-options">
@@ -479,24 +532,53 @@ export default memo(function SettingsPage({
                 <h3 id="tv-default-rate-label">{tr("tv.defaultSpeed")}</h3>
                 <div
                   className="tv-options"
-                  role="radiogroup"
+                  role="group"
                   aria-labelledby="tv-default-rate-label"
                   data-tv-region="default-rate"
                 >
-                  {TV_PLAYBACK_RATES.map((rate) => (
-                    <button
-                      key={rate}
-                      role="radio"
-                      aria-checked={playback.rate === rate}
-                      data-tv-focus={`rate-${rate}`}
-                      onClick={() => updatePlayback({ rate })}
-                    >
-                      {rate}×
-                    </button>
-                  ))}
+                  {(() => {
+                    const rateIdx = Math.max(0, TV_PLAYBACK_RATES.findIndex((r) => r === playback.rate));
+                    const prevRate = rateIdx > 0 ? TV_PLAYBACK_RATES[rateIdx - 1] : null;
+                    const nextRate = rateIdx < TV_PLAYBACK_RATES.length - 1 ? TV_PLAYBACK_RATES[rateIdx + 1] : null;
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={tr("tv.speedDecrease")}
+                          data-tv-focus="rate-step-prev"
+                          disabled={prevRate === null}
+                          onClick={() => { if (prevRate !== null) updatePlayback({ rate: prevRate }); }}
+                        >
+                          −
+                        </button>
+                        <span className="tv-badge" aria-live="polite">{playback.rate}×</span>
+                        <button
+                          type="button"
+                          aria-label={tr("tv.speedIncrease")}
+                          data-tv-focus="rate-step-next"
+                          disabled={nextRate === null}
+                          onClick={() => { if (nextRate !== null) updatePlayback({ rate: nextRate }); }}
+                        >
+                          +
+                        </button>
+                        {([1, 1.5, 2] as const).map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            aria-pressed={playback.rate === preset}
+                            data-tv-focus={`rate-${preset}`}
+                            onClick={() => updatePlayback({ rate: preset })}
+                          >
+                            {preset}×
+                          </button>
+                        ))}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 
+              <EngineChoice tv />
               <div className="tv-pref-card tv-pref-toggle-row">
                 <h3 id="tv-default-quality-label">{tr("tv.defaultQuality")}</h3>
                 <div
@@ -669,6 +751,96 @@ export default memo(function SettingsPage({
                 </div>
               )}
 
+              <div className="tv-pref-card">
+                <h3 id="tv-sleep-timer-label">
+                  {tr("sleepTimer.title")}
+                  {sleep.mode !== "off"
+                    ? ` · ${sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisode")}`
+                    : ""}
+                </h3>
+                <p className="tv-pref-effect">
+                  {sleepTimerActionKind() === "exit"
+                    ? tr("sleepTimer.descExit")
+                    : sleepTimerActionKind() === "background"
+                      ? tr("sleepTimer.descBackground")
+                      : tr("sleepTimer.descPause")}
+                </p>
+                <div
+                  className="tv-options"
+                  role="group"
+                  aria-labelledby="tv-sleep-timer-label"
+                  data-tv-region="sleep-timer"
+                >
+                  <button
+                    data-tv-focus="sleep-off"
+                    aria-pressed={sleep.mode === "off"}
+                    onClick={() => { clearSleepTimer(); showInfo(tr("sleepTimer.cancelled")); }}
+                  >
+                    {tr("common.off")}
+                  </button>
+                  <button
+                    data-tv-focus="sleep-episode"
+                    aria-pressed={sleep.mode === "episode"}
+                    onClick={() => { setSleepTimerEndOfEpisode(); showInfo(tr("sleepTimer.setEpisode")); }}
+                  >
+                    {tr("sleepTimer.afterEpisode")}
+                  </button>
+                  {SLEEP_TIMER_PRESETS.map((mins) => (
+                    <button
+                      key={mins}
+                      data-tv-focus={`sleep-${mins}`}
+                      aria-pressed={sleep.mode === "countdown" && sleep.durationMinutes === mins}
+                      onClick={() => { setSleepTimerMinutes(mins); showInfo(tr("sleepTimer.setMinutes", mins)); }}
+                    >
+                      {tr("sleepTimer.minutes", mins)}
+                    </button>
+                  ))}
+                  {sleep.mode === "countdown" && (
+                    <button
+                      data-tv-focus="sleep-extend"
+                      onClick={() => {
+                        const next = extendSleepTimer(15);
+                        showInfo(tr("sleepTimer.extended", formatSleepRemaining(next.remainingMs)));
+                      }}
+                    >
+                      {tr("sleepTimer.extend15")}
+                    </button>
+                  )}
+                </div>
+                <div className="tv-sleep-custom-row" data-tv-region="sleep-timer-custom">
+                  {([-10, -5, -1, 1, 5, 10] as const).map((delta) => {
+                    const disabled = delta < 0
+                      ? customSleepMins <= SLEEP_TIMER_MIN_MINUTES
+                      : customSleepMins >= SLEEP_TIMER_MAX_MINUTES;
+                    return (
+                      <button
+                        key={delta}
+                        type="button"
+                        data-tv-focus={`sleep-custom-step-${delta}`}
+                        disabled={disabled}
+                        onClick={() => setCustomSleepMins((prev) => clampSleepMinutes(prev + delta))}
+                      >
+                        {delta < 0 ? tr("tv.sleepStepMinus", -delta) : tr("tv.sleepStepPlus", delta)}
+                      </button>
+                    );
+                  })}
+                  <span className="tv-sleep-custom-value" aria-live="polite">
+                    {tr("tv.sleepCustomLabel", customSleepMins)}
+                  </span>
+                  <button
+                    type="button"
+                    className="tv-primary"
+                    data-tv-focus="sleep-custom-apply"
+                    onClick={() => {
+                      setSleepTimerMinutes(customSleepMins);
+                      showInfo(tr("sleepTimer.setMinutes", customSleepMins));
+                    }}
+                  >
+                    {tr("tv.sleepApplyCustom")}
+                  </button>
+                </div>
+              </div>
+
               <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="oled-guard-toggle">
                 <div className="tv-pref-toggle-copy">
                   <h3 id="tv-oled-guard-label">{tr("settings.oledBurnInProtection")}</h3>
@@ -688,7 +860,15 @@ export default memo(function SettingsPage({
               <div className="tv-pref-card tv-pref-toggle-row" data-tv-region="danmaku-settings">
                 <div className="tv-pref-toggle-copy">
                   <h3>{tr("danmaku.title")}</h3>
-                  <p className="tv-pref-effect">{tr("danmaku.noServersShort")}</p>
+                  <p className="tv-pref-effect">
+                    {danmakuCfg.servers.length > 0
+                      ? tr(
+                        "danmaku.settingsSummary",
+                        danmakuCfg.servers.filter((s) => s.enabled).length,
+                        danmakuCfg.servers.length,
+                      )
+                      : tr("danmaku.noServersShort")}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -831,39 +1011,77 @@ export default memo(function SettingsPage({
                   </div>
                 )}
 
-                <h3 id="tv-locale-builtin-label">{tr("i18n.builtInLanguages")}</h3>
-                <div
-                  className="tv-options"
-                  role="radiogroup"
-                  aria-labelledby="tv-locale-builtin-label"
-                  data-tv-region="locale-builtin"
-                >
-                  {BUILTIN_METAS.map((item) => {
-                    const active = locale === item.code;
-                    return (
-                      <button
-                        key={item.code}
-                        role="radio"
-                        aria-checked={active}
-                        data-tv-focus={`locale-${item.code}`}
-                        disabled={localeBusy}
-                        onClick={() => {
-                          if (localeBusy || (active && !localeCatalog.missingSavedLocale)) return;
-                          setLocaleBusy(true);
-                          setToast(null);
-                          void setLocale(item.code)
-                            .catch((e) => showError(formatSettingsError(e, tr("i18n.loadFailed"))))
-                            .finally(() => setLocaleBusy(false));
-                        }}
-                      >
-                        {formatLocaleOptionSummary(item)}
-                      </button>
-                    );
-                  })}
+                <div className="tv-pref-card tv-settings-stack-gap">
+                  <h3 id="tv-bold-text-label">{tr("settings.boldText")}</h3>
+                  {boldText.preference === "system" && boldText.systemBold !== null && (
+                    <p className="tv-pref-effect">
+                      {tr("settings.systemCurrently", boldText.resolved ? tr("settings.boldTextOn") : tr("settings.boldTextOff"))}
+                    </p>
+                  )}
+                  <div
+                    className="tv-options"
+                    role="radiogroup"
+                    aria-labelledby="tv-bold-text-label"
+                    data-tv-region="bold-text-options"
+                  >
+                    {BOLD_TEXT_PREFERENCES.map((value) => {
+                      const activeOpt = boldText.preference === value;
+                      const label =
+                        value === "system"
+                          ? tr("settings.auto")
+                          : value === "on"
+                            ? tr("settings.boldTextOn")
+                            : tr("settings.boldTextOff");
+                      return (
+                        <button
+                          key={value}
+                          role="radio"
+                          aria-checked={activeOpt}
+                          data-tv-focus={`bold-text-${value}`}
+                          onClick={() => boldText.setPreference(value)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="tv-pref-card tv-settings-stack-gap">
+                  <h3 id="tv-locale-builtin-label">{tr("i18n.builtInLanguages")}</h3>
+                  <div
+                    className="tv-options"
+                    role="radiogroup"
+                    aria-labelledby="tv-locale-builtin-label"
+                    data-tv-region="locale-builtin"
+                  >
+                    {BUILTIN_METAS.map((item) => {
+                      const active = locale === item.code;
+                      return (
+                        <button
+                          key={item.code}
+                          role="radio"
+                          aria-checked={active}
+                          data-tv-focus={`locale-${item.code}`}
+                          disabled={localeBusy}
+                          onClick={() => {
+                            if (localeBusy || (active && !localeCatalog.missingSavedLocale)) return;
+                            setLocaleBusy(true);
+                            setToast(null);
+                            void setLocale(item.code)
+                              .catch((e) => showError(formatSettingsError(e, tr("i18n.loadFailed"))))
+                              .finally(() => setLocaleBusy(false));
+                          }}
+                        >
+                          {formatLocaleOptionSummary(item)}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {communityInstalled.length > 0 && (
-                  <>
+                  <div className="tv-pref-card tv-settings-stack-gap">
                     <h3>{tr("i18n.downloadedCommunityPacks")}</h3>
                     <div className="tv-source-list">
                       {communityInstalled.map((item) => {
@@ -874,13 +1092,14 @@ export default memo(function SettingsPage({
                         const hasPackUpdate = Boolean(
                           regPack && item.packVersion && regPack.packVersion !== item.packVersion,
                         );
-                        const englishName = item.englishName || item.label || item.code;
+                        const primaryName = item.label || item.englishName || item.code;
+                        const englishName = item.englishName || "";
                         return (
                           <div key={item.code} className={`tv-source-card${active ? " is-active" : ""}`}>
                             <div className="tv-source-head">
-                              <span className="tv-source-name">{englishName}</span>
-                              {item.label && item.label.toLowerCase() !== englishName.toLowerCase() && (
-                                <span className="tv-source-ver">{item.label}</span>
+                              <span className="tv-source-name">{primaryName}</span>
+                              {englishName && englishName.toLowerCase() !== primaryName.toLowerCase() && (
+                                <span className="tv-source-ver">{englishName}</span>
                               )}
                               <span className="tv-source-ver">{item.code}</span>
                               {typeof item.coverage === "number" && item.coverage < 100 && (
@@ -954,10 +1173,11 @@ export default memo(function SettingsPage({
                         );
                       })}
                     </div>
-                  </>
+                  </div>
                 )}
 
-                <h3>{tr("i18n.moreOfficialPacks")}</h3>
+                <div className="tv-pref-card tv-settings-stack-gap">
+                  <h3>{tr("i18n.moreOfficialPacks")}</h3>
                 <div className="tv-options" data-tv-region="locale-actions">
                   <button
                     data-tv-focus="locale-refresh"
@@ -993,13 +1213,14 @@ export default memo(function SettingsPage({
                       const task = localeCatalog.downloads[pack.locale];
                       const downloading = isPackDownloading(task);
                       const sizeLabel = formatPackSize(pack.sizeBytes);
-                      const englishName = pack.name || pack.nativeName || pack.locale;
+                      const primaryName = pack.nativeName || pack.name || pack.locale;
+                      const englishName = pack.name || "";
                       return (
                         <div key={pack.locale} className="tv-source-card">
                           <div className="tv-source-head">
-                            <span className="tv-source-name">{englishName}</span>
-                            {pack.nativeName && pack.nativeName.toLowerCase() !== englishName.toLowerCase() && (
-                              <span className="tv-source-ver">{pack.nativeName}</span>
+                            <span className="tv-source-name">{primaryName}</span>
+                            {englishName && englishName.toLowerCase() !== primaryName.toLowerCase() && (
+                              <span className="tv-source-ver">{englishName}</span>
                             )}
                             <span className="tv-source-ver">{pack.locale}</span>
                             {sizeLabel && <span className="tv-source-ver">{sizeLabel}</span>}
@@ -1051,6 +1272,7 @@ export default memo(function SettingsPage({
                 {localeCatalog.registry && localeCatalog.registryStatus !== "error" && downloadable.length === 0 && (
                   <p>{tr("i18n.noMorePacks")}</p>
                 )}
+                </div>
 
                 <div className="tv-pref-card tv-settings-stack-gap">
                   <div className="tv-pref-toggle-row" data-tv-region="pin-toggle-row">
@@ -1070,17 +1292,91 @@ export default memo(function SettingsPage({
                     </button>
                   </div>
                   {pin.enabled && (
-                    <div className="tv-options tv-settings-row-gap" data-tv-region="pin-options">
-                      <button
-                        data-tv-focus="pin-change"
-                        onClick={() => { setToast(null); setPinModal("change"); }}
-                      >
-                        {tr("tv.change4DigitPin")}
-                      </button>
-                      <button data-tv-focus="pin-lock-now" onClick={() => lockTvSession()}>
-                        {tr("tv.lockAppNow")}
-                      </button>
-                    </div>
+                    <>
+                      <div className="tv-options tv-settings-row-gap" data-tv-region="pin-options">
+                        <button
+                          data-tv-focus="pin-change"
+                          onClick={() => { setToast(null); setPinModal("change"); }}
+                        >
+                          {tr("tv.change4DigitPin")}
+                        </button>
+                        <button data-tv-focus="pin-lock-now" onClick={() => lockTvSession()}>
+                          {tr("tv.lockAppNow")}
+                        </button>
+                      </div>
+                      <div className="tv-pref-subblock">
+                        <div className="tv-pref-head">
+                          <h3 id="tv-pin-relock-label">{tr("tv.pinAutoRelock")}</h3>
+                          <span className="tv-pref-value">
+                            {pin.relockMinutes === 0
+                              ? tr("tv.pinRelockImmediate")
+                              : tr("tv.pinRelockMinutes", pin.relockMinutes)}
+                          </span>
+                        </div>
+                        <p className="tv-pref-effect">
+                          {pin.relockMinutes === 0
+                            ? tr("tv.pinRelockImmediateDesc")
+                            : tr("tv.pinRelockTimedDesc", pin.relockMinutes)}
+                        </p>
+                        <div
+                          className="tv-options"
+                          role="group"
+                          aria-labelledby="tv-pin-relock-label"
+                          data-tv-region="pin-relock"
+                        >
+                          {TV_PIN_RELOCK_PRESETS.map((mins) => (
+                            <button
+                              key={mins}
+                              data-tv-focus={`pin-relock-${mins}`}
+                              aria-pressed={pin.relockMinutes === mins}
+                              onClick={() => {
+                                try {
+                                  const next = setTvPinRelockMinutes(mins);
+                                  showInfo(
+                                    next === 0
+                                      ? tr("tv.pinRelockUpdatedImmediate")
+                                      : tr("tv.pinRelockUpdatedMinutes", next),
+                                  );
+                                } catch (cause) {
+                                  showError(cause instanceof Error ? cause.message : String(cause));
+                                }
+                              }}
+                            >
+                              {mins === 0 ? tr("tv.pinRelockImmediate") : tr("tv.pinRelockMinutes", mins)}
+                            </button>
+                          ))}
+                          <span className="tv-pref-step-divider" aria-hidden="true" />
+                          {([-5, -1, 1, 5] as const).map((delta) => {
+                            const disabled = delta < 0
+                              ? pin.relockMinutes <= 0
+                              : pin.relockMinutes >= TV_PIN_RELOCK_MAX_MINUTES;
+                            return (
+                              <button
+                                key={delta}
+                                data-tv-focus={`pin-relock-${delta < 0 ? `minus-${-delta}` : `plus-${delta}`}`}
+                                disabled={disabled}
+                                onClick={() => {
+                                  try {
+                                    const next = setTvPinRelockMinutes(pin.relockMinutes + delta);
+                                    showInfo(
+                                      next === 0
+                                        ? tr("tv.pinRelockUpdatedImmediate")
+                                        : tr("tv.pinRelockUpdatedMinutes", next),
+                                    );
+                                  } catch (cause) {
+                                    showError(cause instanceof Error ? cause.message : String(cause));
+                                  }
+                                }}
+                              >
+                                {delta < 0
+                                  ? tr("tv.pinRelockStepMinus", -delta)
+                                  : tr("tv.pinRelockStepPlus", delta)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
                   )}
                 </div>
 
@@ -1107,6 +1403,42 @@ export default memo(function SettingsPage({
                   </button>
                 </div>
                 <p className="tv-pref-effect">{tr("tv.blockTagsFromMoreOnA")}</p>
+                <div className="tv-input-row tv-settings-stack-gap" data-tv-region="blocked-tag-add-row">
+                  <input
+                    type="text"
+                    className="tv-input"
+                    data-tv-focus="blocked-tag-input"
+                    aria-label={tr("tv.blockedTags")}
+                    autoComplete="off"
+                    value={blockedTagDraft}
+                    placeholder={tr("tv.blockedTagPlaceholder")}
+                    onChange={(e) => setBlockedTagDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const val = blockedTagDraft.trim();
+                        if (val) {
+                          preferences.blockTags([val]);
+                          setBlockedTagDraft("");
+                        }
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="tv-primary"
+                    data-tv-focus="blocked-tag-add"
+                    disabled={!blockedTagDraft.trim()}
+                    onClick={() => {
+                      const val = blockedTagDraft.trim();
+                      if (!val) return;
+                      preferences.blockTags([val]);
+                      setBlockedTagDraft("");
+                    }}
+                  >
+                    {tr("common.add")}
+                  </button>
+                </div>
                 {preferences.preferences.blockedTags.length > 0 && (
                   <>
                     <div className="tv-options tv-settings-stack-gap" data-tv-region="blocked-tags-actions">
@@ -1155,29 +1487,161 @@ export default memo(function SettingsPage({
               </div>
 
               <h3 id="tv-proxy-label">{tr("network.proxyMode")}</h3>
-              <p className="tv-pref-effect">{tr("tv.networkProxyAccurateDesc")}</p>
+              <p className="tv-pref-effect">
+                {proxy?.effective
+                  ? `${tr("tv.networkProxyAccurateDesc")} · ${trDynamic(proxy.effective)}`
+                  : tr("tv.networkProxyAccurateDesc")}
+              </p>
               <div
                 className="tv-options"
                 role="radiogroup"
                 aria-labelledby="tv-proxy-label"
                 data-tv-region="proxy-options"
               >
-                {(["system", "off"] as const).map((mode) => (
+                {(["system", "custom", "off"] as const).map((mode) => (
                   <button
                     key={mode}
-                    disabled={busy}
+                    disabled={busy || proxyTesting}
                     role="radio"
-                    aria-checked={proxy?.mode === mode}
+                    aria-checked={proxyModeDraft === mode}
                     data-tv-focus={`proxy-${mode}`}
-                    onClick={() => void run(async () => {
-                      setProxy(await api.proxySet(mode, ""));
-                      window.dispatchEvent(new Event("hg:proxy-changed"));
-                    })}
+                    onClick={() => {
+                      setProxyError("");
+                      setProxyProbe(null);
+                      if (mode === "custom") {
+                        setProxyModeDraft("custom");
+                        return;
+                      }
+                      setProxyModeDraft(mode);
+                      void run(async () => {
+                        const next = await api.proxySet(mode, "");
+                        setProxy(next);
+                        window.dispatchEvent(new Event("hg:proxy-changed"));
+                      });
+                    }}
                   >
-                    {mode === "system" ? tr("tv.followSystemProxy") : tr("common.direct")}
+                    {mode === "system"
+                      ? tr("tv.followSystemProxy")
+                      : mode === "custom"
+                        ? tr("common.custom")
+                        : tr("common.direct")}
                   </button>
                 ))}
               </div>
+              {proxyModeDraft === "custom" && (
+                <div className="tv-proxy-card">
+                  <div className="tv-dm-form" data-tv-region="proxy-custom-fields" data-tv-columns="1">
+                    <input
+                      type="url"
+                      className="tv-input"
+                      data-tv-focus="proxy-url-input"
+                      aria-label={tr("network.proxyUrl")}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy || proxyTesting}
+                      value={proxyUrlDraft}
+                      placeholder="http://192.168.1.2:7890"
+                      onChange={(e) => { setProxyUrlDraft(e.target.value); setProxyError(""); setProxyProbe(null); }}
+                    />
+                    <div className="tv-proxy-auth-grid" data-tv-region="proxy-custom-auth" data-tv-columns="2">
+                      <input
+                        type="text"
+                        className="tv-input"
+                        data-tv-focus="proxy-user-input"
+                        aria-label={tr("network.proxyUsername")}
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={busy || proxyTesting}
+                        value={proxyUserDraft}
+                        placeholder={`${tr("network.proxyUsername")} (${tr("account.optional")})`}
+                        onChange={(e) => { setProxyUserDraft(e.target.value); setProxyError(""); setProxyProbe(null); }}
+                      />
+                      <input
+                        type="password"
+                        className="tv-input"
+                        data-tv-focus="proxy-pass-input"
+                        aria-label={tr("network.proxyPassword")}
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={busy || proxyTesting}
+                        value={proxyPassDraft}
+                        placeholder={`${tr("network.proxyPassword")} (${tr("account.optional")})`}
+                        onChange={(e) => { setProxyPassDraft(e.target.value); setProxyError(""); setProxyProbe(null); }}
+                      />
+                    </div>
+                  </div>
+                  <p className="tv-dm-muted">{tr("network.supportsHttpHttpsAndSocksOn")}</p>
+                  <div className="tv-options" data-tv-region="proxy-custom-actions">
+                    <button
+                      type="button"
+                      data-tv-focus="proxy-custom-test"
+                      disabled={busy || proxyTesting}
+                      onClick={() => {
+                        const composed = composeProxyDraft(proxyUrlDraft, proxyUserDraft, proxyPassDraft);
+                        if (!composed.ok) {
+                          setProxyError(tr(composed.errorKey));
+                          return;
+                        }
+                        setProxyError("");
+                        setProxyProbe(null);
+                        setProxyTesting(true);
+                        void api.proxyTest("custom", composed.url)
+                          .then((res) => setProxyProbe(res))
+                          .catch((e) => setProxyError(formatSettingsError(e, tr("network.proxyCheckFailed"))))
+                          .finally(() => setProxyTesting(false));
+                      }}
+                    >
+                      {proxyTesting ? tr("network.testing") : tr("network.testConnection")}
+                    </button>
+                    <button
+                      type="button"
+                      className="tv-primary"
+                      data-tv-focus="proxy-custom-save"
+                      disabled={busy || proxyTesting}
+                      onClick={() => {
+                        const composed = composeProxyDraft(proxyUrlDraft, proxyUserDraft, proxyPassDraft);
+                        if (!composed.ok) {
+                          setProxyError(tr(composed.errorKey));
+                          return;
+                        }
+                        setProxyError("");
+                        void run(async () => {
+                          const next = await api.proxySet("custom", composed.url);
+                          setProxy(next);
+                          const parsed = parseProxyDraft(next.url || "");
+                          setProxyUrlDraft(parsed.address);
+                          setProxyUserDraft(parsed.username);
+                          setProxyPassDraft(parsed.password);
+                          window.dispatchEvent(new Event("hg:proxy-changed"));
+                        }, tr("network.proxySettingsSaved", tr("common.custom")));
+                      }}
+                    >
+                      {tr("network.saveProxy")}
+                    </button>
+                    <button
+                      type="button"
+                      data-tv-focus="proxy-custom-lan"
+                      disabled={busy || proxyTesting}
+                      onClick={() => { setGroup("sync"); setToast(null); }}
+                    >
+                      {tr("tv.receiveProxyViaLan")}
+                    </button>
+                  </div>
+                  {proxyError && <p role="alert" className="tv-dm-status is-err">{proxyError}</p>}
+                  {proxyProbe && (
+                    <p role="status" className={`tv-dm-status ${proxyProbe.ok ? "is-ok" : "is-err"}`}>
+                      {proxyProbe.ok
+                        ? tr("network.availableMs", proxyProbe.ms)
+                        : tr(
+                          "network.connectionFailed",
+                          proxyProbe.error
+                            ? classifyApiError(proxyProbe.error).message
+                            : (proxyProbe.status ? `HTTP ${proxyProbe.status}` : tr("network.pleaseCheckTheAddressAndNetwork")),
+                        )}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <h3 id="tv-cache-limit-label">{tr("settings.cacheLimit")}</h3>
               <p>
@@ -1427,7 +1891,16 @@ export default memo(function SettingsPage({
           onDone={(msg) => { setPinModal(null); showInfo(msg); }}
         />
       )}
-      {danmakuModal && <TvDanmakuSettingsModal onClose={() => setDanmakuModal(false)} />}
+      {danmakuModal && (
+        <TvDanmakuSettingsModal
+          onClose={() => setDanmakuModal(false)}
+          onGoSync={() => {
+            setDanmakuModal(false);
+            setGroup("sync");
+            setToast(null);
+          }}
+        />
+      )}
 
       {clearBlockedConfirm && (
         <TvModal

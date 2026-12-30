@@ -14,11 +14,11 @@ mod i18n_packs;
 mod ios_browser_fetch;
 #[cfg(target_os = "ios")]
 mod ios_layout;
-#[cfg(any(target_os = "ios", target_env = "ohos", test))]
 mod ios_media_http;
 #[cfg(target_os = "ios")]
 mod ios_media_session;
 mod lines;
+mod native_player;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod linux_activation;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -33,9 +33,11 @@ mod media_cenc;
 mod media_decrypt;
 mod media_dns;
 mod media_fetch;
+mod media_flv;
 mod media_prefetch;
 mod media_range;
 mod media_referer;
+mod media_session;
 mod media_stats;
 mod media_unwrap;
 mod net;
@@ -150,7 +152,7 @@ static WINDOWS_MAIN_VISIBLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
 #[cfg(target_os = "windows")]
-fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
+fn set_windows_main_visibility(window: &tauri::Window, visible: bool, refocused: bool) {
     use std::sync::atomic::Ordering;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -159,7 +161,7 @@ fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
     use windows_core::Interface;
 
     let prev = WINDOWS_MAIN_VISIBLE.swap(visible, Ordering::AcqRel);
-    if prev == visible {
+    if prev == visible && !refocused {
         return;
     }
     let Some(wv) = window.app_handle().get_webview("main") else {
@@ -173,22 +175,40 @@ fn set_windows_main_visibility(window: &tauri::Window, visible: bool) {
     };
     if wv
         .with_webview(move |platform| {
+            // A queued minimize must not hide a window that has already returned.
+            if WINDOWS_MAIN_VISIBLE.load(Ordering::Acquire) != visible {
+                return;
+            }
             let controller = platform.controller();
-            // Halt GPU compositing, WebGL, and rAF while minimized without calling TrySuspend()
-            // so background audio playback continues uninterrupted.
-            let _ = unsafe { controller.SetIsVisible(visible) };
+            let core = unsafe { controller.CoreWebView2() }
+                .ok()
+                .and_then(|core| core.cast::<ICoreWebView2_19>().ok());
+            // Restore the normal memory target before asking the compositor to paint.
+            if let Some(core) = &core {
+                if visible {
+                    let _ = unsafe {
+                        core.SetMemoryUsageTargetLevel(
+                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+                        )
+                    };
+                }
+            }
+            if unsafe { controller.SetIsVisible(visible) }.is_err() {
+                // Do not let an unsuccessful transition suppress a later retry.
+                let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
+                    visible,
+                    !visible,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                return;
+            }
             if visible {
                 unsafe { windows_window::sync_controller_to_parent(&controller) };
-            }
-            if let Ok(core) = unsafe { controller.CoreWebView2() } {
-                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
-                    let level = if visible {
-                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-                    } else {
-                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                    };
-                    let _ = unsafe { core19.SetMemoryUsageTargetLevel(level) };
-                }
+            } else if let Some(core) = &core {
+                let _ = unsafe {
+                    core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+                };
             }
         })
         .is_err()
@@ -232,6 +252,24 @@ fn system_theme() -> Option<String> {
         ohos_window::system_theme().map(str::to_owned)
     }
     #[cfg(not(target_env = "ohos"))]
+    {
+        None
+    }
+}
+
+/// 返回宿主原生系统粗体文字状态（iOS `UIAccessibilityIsBoldTextEnabled`、HarmonyOS `fontWeightScale`；
+/// Android 经 `__HG_ANDROID__.getFontWeightAdjustment()` 同步读取，桌面端无系统级全局粗体开关返回 `None`）。
+#[tauri::command]
+async fn system_bold_text() -> Option<bool> {
+    #[cfg(target_os = "ios")]
+    {
+        Some(ios_layout::system_bold_text())
+    }
+    #[cfg(target_env = "ohos")]
+    {
+        ohos_window::system_bold_text().await
+    }
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     {
         None
     }
@@ -463,13 +501,22 @@ async fn sync_native_media_session(
     #[cfg(target_os = "ios")]
     {
         let _ = &app;
-        let playing = state.playing;
-        let background_play = state.background_play;
-        let muted = state.muted;
-        let buffering = state.buffering;
-        let pip_active = state.pip_active;
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            ios_media_session::sync(playing, background_play, muted, buffering, pip_active);
+            ios_media_session::sync(
+                state.playing,
+                state.background_play,
+                state.muted,
+                state.buffering,
+                state.pip_active,
+                &state.title,
+                &state.artist,
+                &state.album,
+                state.position_ms,
+                state.duration_ms,
+                state.playback_rate,
+                state.can_prev,
+                state.can_next,
+            );
         })
         .await;
         Ok(())
@@ -757,11 +804,11 @@ pub fn run() {
                     tauri::WindowEvent::Resized(size) => {
                         let minimized = (size.width == 0 && size.height == 0)
                             || window.is_minimized().unwrap_or(false);
-                        set_windows_main_visibility(window, !minimized);
+                        set_windows_main_visibility(window, !minimized, false);
                     }
                     tauri::WindowEvent::Focused(true) => {
                         if !window.is_minimized().unwrap_or(false) {
-                            set_windows_main_visibility(window, true);
+                            set_windows_main_visibility(window, true, true);
                         }
                     }
                     _ => {}
@@ -837,11 +884,12 @@ pub fn run() {
                 source::bind(&dir);
                 i18n_packs::bind(&dir);
                 let state: tauri::State<Api> = app.state();
-                state.session.bind_with_migration(
-                    dir,
-                    &source::installed_source_origins(),
-                    net::persisted_line_binding(),
-                );
+                state.session.bind_with_lazy_migration(dir, || {
+                    (
+                        source::installed_source_origins(),
+                        net::persisted_line_binding(),
+                    )
+                });
             }
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 playback_log::bind_export_dir(&cache_dir.join("exports"));
@@ -856,7 +904,9 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             {
                 ios_layout::bind_file_open_app(app.handle().clone());
+                ios_layout::install_bold_text_observer(app.handle().clone());
                 ios_media_session::bind_app(app.handle().clone());
+                native_player::ios::bind_app(app.handle().clone());
             }
             // macOS 主窗口在此创建：先按系统红绿灯尺寸算出居中位置（见 macos_titlebar.rs）
             #[cfg(target_os = "macos")]
@@ -874,8 +924,15 @@ pub fn run() {
                     if webview.label() == "main" {
                         windows_window::install_main_webview_bounds_sync(&webview);
                     }
+                    #[cfg(target_os = "ios")]
+                    if webview.label() == "main" {
+                        let _ = webview.with_webview(|platform| {
+                            native_player::ios::bind_webview(platform.inner());
+                        });
+                    }
                     #[cfg(not(any(
                         target_os = "windows",
+                        target_os = "ios",
                         all(target_os = "linux", not(target_env = "ohos"))
                     )))]
                     let _ = webview;
@@ -985,9 +1042,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api::platform::app_boot,
             media_http_origin,
+            native_player::native_player_capabilities,
+            native_player::native_player_command,
+            native_player::native_player_frame,
+            media_flv::media_flv_open,
+            media_flv::media_flv_close,
             media_stats::media_rx_bytes,
             set_back_intercept,
             system_theme,
+            system_bold_text,
             set_system_bar_theme,
             sync_app_theme,
             sync_window_surface_icon,
@@ -1143,6 +1206,8 @@ pub fn run() {
             source::commands::source_take_deep_link,
             source::browser_fetch::source_browser_fetch_complete,
             source::file_import::source_peek_file_import,
+            source::icon::source_icons_cached,
+            source::icon::source_icon_get,
             source::file_import::source_ack_file_import,
             source::lan::legacy::source_lan_push_start,
             source::lan::legacy::source_lan_push_stop,
@@ -1245,6 +1310,7 @@ fn register_ohos_bridge_plugins(app_handle: &tauri::AppHandle) {
     ohos_haptic::register(&ohos_app);
     ohos_media::register(&ohos_app, app_handle.clone());
     ohos_scan::register(&ohos_app);
+    native_player::ohos::register(&ohos_app);
     playback_log::register_ohos_share(&ohos_app);
     // 鸿蒙 MainPage.onBackPress 默认回退 true 会吞掉系统边缘返回手势；
     // 在此桥接至前端 `hg:ohos-back`，并按 `OHOS_BACK_INTERCEPT` 决定是否交回系统退后台。

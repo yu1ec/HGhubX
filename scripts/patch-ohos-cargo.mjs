@@ -164,6 +164,23 @@ if (conf.app?.security) {
     confChanged = true;
   }
 }
+// HarmonyOS 原生 AVPlayer 通过 XComponent 挂载在 ArkWeb 下层的 underlayNodeController 中；
+// 需启用透明主窗并移除 Web 默认不透明底色，使 ArkWeb 走 SYNC_RENDER 并按 .hg-native-underlay 透明打洞
+// （非播放态仍由 WindowBridgePlugin 窗口底色与 CSS 主题底色完全遮盖，不改变视觉外观）。
+if (Array.isArray(conf.app?.windows)) {
+  for (const win of conf.app.windows) {
+    if (win && win.label === "main") {
+      if (win.transparent !== true) {
+        win.transparent = true;
+        confChanged = true;
+      }
+      if ("backgroundColor" in win) {
+        delete win.backgroundColor;
+        confChanged = true;
+      }
+    }
+  }
+}
 if (confChanged) {
   fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
 }

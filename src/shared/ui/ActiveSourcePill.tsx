@@ -9,6 +9,7 @@ import { organizationEntry, quickSwitchCandidates, sourceDisplayName } from "../
 import { useSourceOrganization } from "../model/useSourceOrganization";
 import { readRecentSourceIds, RECENT_SOURCES_CHANGED_EVENT, STORAGE_KEYS } from "../storage/storage";
 import { IChevronDown, ILayers } from "./icons";
+import { SourceIconBadge } from "./SourceIconBadge";
 import { tr } from "../i18n";
 
 export function ActiveSourcePill({
@@ -74,7 +75,14 @@ export function ActiveSourcePill({
         onClick={handleClick}
         className={`win-source-pill pressable ${collapsed ? "is-compact" : ""} ${className}`.trim()}
       >
-        <span className="win-nav-symbol"><ILayers size={17} strokeWidth={1.7} /></span>
+        <span className="win-nav-symbol">
+          <SourceIconBadge
+            source={activeSource}
+            displayName={sourceName}
+            size="xs"
+            fallbackIcon={<ILayers size={17} strokeWidth={1.7} />}
+          />
+        </span>
         <span className="win-nav-copy">{sourceName}</span>
         <IChevronDown size={14} className="win-source-chevron shrink-0" />
       </Button>
@@ -140,7 +148,12 @@ export function ActiveSourcePill({
       style={{ touchAction: cycleList.length >= 2 ? "pan-y" : undefined }}
       className={`ios-source-pill pressable ${className}`.trim()}
     >
-      <ILayers size={14} strokeWidth={1.9} className="shrink-0 text-mut" />
+      <SourceIconBadge
+        source={activeSource}
+        displayName={sourceName}
+        size="xs"
+        fallbackIcon={<ILayers size={14} strokeWidth={1.9} className="shrink-0 text-mut" />}
+      />
       <span className="truncate">{sourceName}</span>
       <IChevronDown size={13} className="shrink-0 text-mut" />
     </Button>

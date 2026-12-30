@@ -181,6 +181,7 @@ class MainActivity : TauriActivity() {
 const normalize = (text) => text.trim().replace(/\s+/g, " ");
 const normalizedGenerated = normalize(generatedActivity);
 const previousTvActivityHashes = new Set([
+  "a4f61469a9ce5312df7149a835778b219a8aa3f19f647447f984d1ff4ad9cdd1",
   "f8320e5ebd8ee76776fad2b5752f09e4a4fa04f0630f6ef28e7d28663ef20c6f",
   "f7098b66e46eb972a01fb90e98a47a7baddfa8cc97a6a7b3eed7e7dddce046d9",
   "1dc03829c77419a30b34021c10423a1081269205864beaa6efcffaed315f440b",

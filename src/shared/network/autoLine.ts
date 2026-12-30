@@ -12,6 +12,7 @@ const OFFLINE_RETRY_MS = 30_000;
 const PICK_COOLDOWN_MS = 15_000;
 const VISIBLE_CHECK_DEBOUNCE_MS = 300;
 const VISIBLE_CHECK_COOLDOWN_MS = 5_000;
+const SOURCE_CHANGE_DEBOUNCE_MS = 250;
 let enabledOverride: boolean | null = null;
 
 export const autoLineEnabled = (): boolean => {
@@ -27,6 +28,8 @@ let pendingOnlinePick = false;
 let pendingPick: Promise<boolean> | null = null;
 let timer = 0;
 let visibleCheckTimer = 0;
+let sourceChangeTimer = 0;
+let sourceChangeSeq = 0;
 let step = 0;
 let downStreak = 0;
 let allDownStreak = 0;
@@ -44,9 +47,32 @@ function clearVisibleCheckTimer() {
   visibleCheckTimer = 0;
 }
 
+function clearSourceChangeTimer() {
+  window.clearTimeout(sourceChangeTimer);
+  sourceChangeTimer = 0;
+}
+
 function stopTimer() {
   window.clearTimeout(timer);
   timer = 0;
+}
+
+function scheduleSourceChangePick() {
+  clearSourceChangeTimer();
+  const seq = ++sourceChangeSeq;
+  if (!linesSupported || !autoLineEnabled()) return;
+  sourceChangeTimer = window.setTimeout(() => {
+    sourceChangeTimer = 0;
+    if (seq !== sourceChangeSeq || !linesSupported || !autoLineEnabled()) return;
+    if (picking) {
+      void waitForPendingLinePick().then(() => {
+        if (seq !== sourceChangeSeq || !linesSupported || !autoLineEnabled()) return;
+        void pickLine("source-changed", true);
+      });
+      return;
+    }
+    void pickLine("source-changed", true);
+  }, SOURCE_CHANGE_DEBOUNCE_MS);
 }
 
 function isPageHidden(): boolean {
@@ -73,6 +99,8 @@ export function setAutoLineSupported(supported: boolean): void {
   if (!supported) {
     stopTimer();
     clearVisibleCheckTimer();
+    clearSourceChangeTimer();
+    sourceChangeSeq += 1;
     pendingOnlinePick = false;
     failStreak = 0;
     downStreak = 0;
@@ -87,13 +115,15 @@ export function setAutoLineSupported(supported: boolean): void {
     allDownStreak = 0;
     step = 0;
     lastPickAt = null;
-    void pickLine("source-changed", true);
+    scheduleSourceChangePick();
   }
 }
 
 export const setAutoLine = (on: boolean): Promise<void> => {
   enabledOverride = on;
   try { localStorage.setItem(STORAGE_KEYS.autoLine, on ? "on" : "off"); } catch { /* storage can be unavailable */ }
+  clearSourceChangeTimer();
+  sourceChangeSeq += 1;
   if (!on) {
     stopTimer();
     clearVisibleCheckTimer();
@@ -258,6 +288,8 @@ function attach() {
     }
   });
   window.addEventListener("offline", () => {
+    clearSourceChangeTimer();
+    sourceChangeSeq += 1;
     if (!linesSupported || isPageHidden()) {
       stopTimer();
       return;
@@ -265,6 +297,8 @@ function attach() {
     schedule(OFFLINE_RETRY_MS);
   });
   window.addEventListener("hg:proxy-changed", () => {
+    clearSourceChangeTimer();
+    sourceChangeSeq += 1;
     if (!linesSupported) return;
     // Backend invalidates outstanding selections on save. Keep the selected
     // line and let a fresh health check evaluate the new route after settling.
@@ -276,6 +310,7 @@ function attach() {
     schedule(RECHECK_MS);
   });
   window.addEventListener("hg:source-changed", (event: Event) => {
+    clearSourceChangeTimer();
     const snapshot = extractSourceChangedSnapshot(event);
     if (snapshot) {
       const active =
@@ -286,6 +321,7 @@ function attach() {
       const nextSupported = Boolean(active?.capabilities.lines);
       linesSupported = nextSupported;
       if (!nextSupported) {
+        sourceChangeSeq += 1;
         stopTimer();
         clearVisibleCheckTimer();
         pendingOnlinePick = false;
@@ -296,13 +332,16 @@ function attach() {
         return;
       }
     }
-    if (!linesSupported || !autoLineEnabled()) return;
+    if (!linesSupported || !autoLineEnabled()) {
+      sourceChangeSeq += 1;
+      return;
+    }
     failStreak = 0;
     downStreak = 0;
     allDownStreak = 0;
     step = 0;
     lastPickAt = null;
-    void pickLine("source-changed", true);
+    scheduleSourceChangePick();
   });
   document.addEventListener("visibilitychange", () => {
     clearVisibleCheckTimer();

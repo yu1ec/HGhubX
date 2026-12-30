@@ -10,6 +10,7 @@ import {
   shouldContainCoverForAspect,
   useCoverAspect,
 } from "../shared/ui/coverFit";
+import { tvLite } from "./display";
 import { contentKey, type TvContent } from "./model";
 import { focusElement, focusables, registerModalElement, useRemoteScope } from "./remote";
 
@@ -23,15 +24,44 @@ export function useTvLanCookieSync(): (() => void) | null {
   return useContext(TvLanCookieSyncContext);
 }
 
-const SUPPORTS_NATIVE_LAZY = typeof HTMLImageElement !== "undefined" && "loading" in HTMLImageElement.prototype;
-
 let sharedCoverObserver: IntersectionObserver | null = null;
 const coverObserverCallbacks = new WeakMap<Element, () => void>();
 
+// Some older boxes expose neither native lazy images nor IntersectionObserver.
+// Share one frame per nested scroll, and release the listeners once all covers enter.
+const pendingCovers = new Map<Element, () => void>();
+let coverFrame = 0;
+function queueCoverCheck() {
+  if (coverFrame) return;
+  coverFrame = requestAnimationFrame(() => {
+    coverFrame = 0;
+    const right = innerWidth + 160, bottom = innerHeight + 160;
+    for (const [node, enter] of pendingCovers) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width && rect.height && rect.left < right && rect.right > -160 && rect.top < bottom && rect.bottom > -160) {
+        unqueueCover(node);
+        enter();
+      }
+    }
+  });
+}
+function unqueueCover(node: Element) {
+  if (!pendingCovers.delete(node) || pendingCovers.size) return;
+  document.removeEventListener("scroll", queueCoverCheck, true);
+  window.removeEventListener("resize", queueCoverCheck);
+  if (coverFrame) cancelAnimationFrame(coverFrame);
+  coverFrame = 0;
+}
+
 function observeLazyCover(element: Element, onEnter: () => void): () => void {
   if (typeof IntersectionObserver !== "function") {
-    onEnter();
-    return () => {};
+    if (!pendingCovers.size) {
+      document.addEventListener("scroll", queueCoverCheck, true);
+      window.addEventListener("resize", queueCoverCheck);
+    }
+    pendingCovers.set(element, onEnter);
+    queueCoverCheck();
+    return () => unqueueCover(element);
   }
   if (!sharedCoverObserver) {
     sharedCoverObserver = new IntersectionObserver(
@@ -62,19 +92,18 @@ function observeLazyCover(element: Element, onEnter: () => void): () => void {
 function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
   urls: string[]; alt: string; loading?: "lazy" | "eager"; fallback?: ReactNode; adaptive: boolean;
 }) {
-  const frameAspect = useCoverAspect();
-  const needsManualLazy = loading === "lazy" && !SUPPORTS_NATIVE_LAZY && typeof IntersectionObserver === "function";
+  const frameAspect = useCoverAspect(adaptive);
+  const needsManualLazy = loading === "lazy" && tvLite;
   const [entered, setEntered] = useState(!needsManualLazy);
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState(false);
-  const [loadedUrl, setLoadedUrl] = useState("");
-  const [ratioByUrl, setRatioByUrl] = useState<Record<string, number>>({});
+  const [image, setImage] = useState<{ url: string; ratio: number } | null>(null);
   const sourceEpochRef = useRef(getActiveCoverAspectEpoch());
   const imgRef = useRef<HTMLImageElement>(null);
   const placeholderRef = useRef<HTMLSpanElement>(null);
   const url = urls[index] ?? "";
-  const loaded = Boolean(url) && loadedUrl === url;
-  const coverRatio = !failed && Boolean(url) ? (ratioByUrl[url] ?? getCachedCoverRatio(url)) : undefined;
+  const loaded = image !== null && image.url === url;
+  const coverRatio = adaptive && !failed && url ? (loaded ? image.ratio : getCachedCoverRatio(url)) : undefined;
   const useContain = adaptive && coverRatio !== undefined && shouldContainCoverForAspect(coverRatio, frameAspect);
 
   useEffect(() => {
@@ -93,9 +122,8 @@ function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
         sourceEpoch: sourceEpochRef.current,
       });
       const ratio = img.naturalWidth / img.naturalHeight;
-      setRatioByUrl((prev) => (prev[url] === ratio ? prev : { ...prev, [url]: ratio }));
+      setImage(prev => prev?.url === url && prev.ratio === ratio ? prev : { url, ratio });
     }
-    setLoadedUrl(url);
   };
   useEffect(() => {
     if (!entered || !adaptive || !url || failed) return;
@@ -113,7 +141,7 @@ function TvCoverImageLoad({ urls, alt, loading, fallback, adaptive }: {
   }
   return (
     <span className="tv-cover-frame" data-cover-fit={useContain ? "contain" : "cover"}>
-      {useContain && loaded && (
+      {!tvLite && useContain && loaded && (
         <span className="tv-cover-backdrop" aria-hidden="true" style={{ backgroundImage: cssBackgroundUrl(url) }} />
       )}
       <img
@@ -203,7 +231,7 @@ const TvCardBody = memo(function TvCardBody({
             ? tr("common.posts")
             : content.episodeCount
               ? tr("tv.eps", content.episodeCount)
-              : tr("tv.viewDetails")}
+              : content.tags[0] || tr("tv.viewDetails")}
       </small>
       {!blocked && resumeText && <span className="tv-card-resume">{resumeText}</span>}
     </button>

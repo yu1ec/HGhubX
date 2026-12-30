@@ -21,7 +21,7 @@ import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled } from "../shared/network/autoLine";
 import QrCode from "../shared/ui/QrCode";
 import { usePlaybackPreferences } from "./preferences";
-import { useRemoteScope, type RemoteKey } from "./remote";
+import { isEditableTextInput, useRemoteScope, type RemoteKey } from "./remote";
 import { useTv } from "./TvProvider";
 import { applyTvSyncEnvelope } from "./tvSync";
 import { TvModal } from "./ui";
@@ -120,6 +120,7 @@ export default function TvLanInterconnect({
   const [sessionError, setSessionError] = useState("");
   const [overwriteConflicts, setOverwriteConflicts] = useState(false);
   const [includeCookies, setIncludeCookies] = useState(false);
+  const [syncProxy, setSyncProxy] = useState(false);
   const [offlinePeer, setOfflinePeer] = useState<LanDiscoveredPeer | null>(null);
   const [pendingUnpair, setPendingUnpair] = useState<{ pairId: string; name: string } | null>(null);
   const [unpairBusy, setUnpairBusy] = useState(false);
@@ -337,6 +338,7 @@ export default function TvLanInterconnect({
       setSessionError("");
       setOverwriteConflicts(false);
       setIncludeCookies(false);
+      setSyncProxy(false);
     }
   }, [lan.activeSession?.sessionId]);
 
@@ -345,7 +347,7 @@ export default function TvLanInterconnect({
     id: "tv-lan-manual",
     priority: 120,
     onKey: (key) => {
-      if (!manualOpen) return false;
+      if (!manualOpen || isEditableTextInput(document.activeElement)) return false;
       if (isDigitKey(key)) {
         setManualError("");
         if (manualField === "addr") {
@@ -379,7 +381,7 @@ export default function TvLanInterconnect({
     id: "tv-lan-edit-name",
     priority: 120,
     onKey: (key) => {
-      if (!editNameOpen) return false;
+      if (!editNameOpen || isEditableTextInput(document.activeElement)) return false;
       if (isDigitKey(key)) {
         setNameError("");
         setNameDraft((prev) => (prev.length < 32 ? prev + key : prev));
@@ -666,7 +668,9 @@ export default function TvLanInterconnect({
         libraries: true,
         contentPrefs: true,
         sourceOrg: true,
+        danmakuConfig: true,
         playbackPrefs: true,
+        networkProxy: syncProxy,
       });
       const msg = tr("lan.syncComplete");
       setSessionStatus(msg);
@@ -1023,6 +1027,16 @@ export default function TvLanInterconnect({
               >
                 {lan.busy ? tr("lan.syncing") : tr("lan.syncData")}
               </button>
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={syncProxy}
+                data-tv-focus="lan-act-sync-proxy"
+                disabled={lan.busy}
+                onClick={() => setSyncProxy((v) => !v)}
+              >
+                {tr("tv.syncIncludeProxy")}
+              </button>
               <i className="tv-lan-action-rule" aria-hidden="true" />
               <button
                 type="button"
@@ -1356,26 +1370,42 @@ export default function TvLanInterconnect({
           }
         >
           <div className="tv-lan-manual-fields" data-tv-region="lan-manual-fields" data-tv-columns="2">
-            <button
-              type="button"
-              className={`tv-lan-field-btn${manualField === "addr" ? " is-selected" : ""}`}
-              data-tv-focus="lan-manual-addr-field"
-              aria-pressed={manualField === "addr"}
-              onClick={() => setManualField("addr")}
-            >
-              <small>{tr("lan.addressPlaceholder")}</small>
-              <strong>{manualAddr || "—"}</strong>
-            </button>
-            <button
-              type="button"
-              className={`tv-lan-field-btn${manualField === "code" ? " is-selected" : ""}`}
-              data-tv-focus="lan-manual-code-field"
-              aria-pressed={manualField === "code"}
-              onClick={() => setManualField("code")}
-            >
-              <small>{tr("lan.pairCodePlaceholder")}</small>
-              <strong>{manualCode ? formatCodeDigits(manualCode) : "—"}</strong>
-            </button>
+            <div className={`tv-lan-field-card${manualField === "addr" ? " is-selected" : ""}`}>
+              <label htmlFor="tv-lan-manual-addr">{tr("lan.addressPlaceholder")}</label>
+              <input
+                id="tv-lan-manual-addr"
+                type="text"
+                className="tv-input"
+                data-tv-focus="lan-manual-addr-field"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={32}
+                disabled={lan.busy}
+                value={manualAddr}
+                placeholder="192.168.1.2:17656"
+                onFocus={() => setManualField("addr")}
+                onChange={(e) => { setManualError(""); setManualAddr(e.target.value.slice(0, 32)); }}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleManualConnect(); } }}
+              />
+            </div>
+            <div className={`tv-lan-field-card${manualField === "code" ? " is-selected" : ""}`}>
+              <label htmlFor="tv-lan-manual-code">{tr("lan.pairCodePlaceholder")}</label>
+              <input
+                id="tv-lan-manual-code"
+                type="text"
+                inputMode="numeric"
+                className="tv-input"
+                data-tv-focus="lan-manual-code-field"
+                autoComplete="off"
+                maxLength={4}
+                disabled={lan.busy}
+                value={manualCode}
+                placeholder="0000"
+                onFocus={() => setManualField("code")}
+                onChange={(e) => { setManualError(""); setManualCode(e.target.value.replace(/\D/g, "").slice(0, 4)); }}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleManualConnect(); } }}
+              />
+            </div>
           </div>
           {manualError && <p role="alert" className="tv-lan-alert">{manualError}</p>}
           <div className="tv-lan-manual-keypad" data-tv-region="lan-manual-keypad" data-tv-columns="4">
@@ -1428,8 +1458,20 @@ export default function TvLanInterconnect({
             </div>
           }
         >
-          <div className="tv-lan-name-preview" role="status">
-            {nameDraft || "—"}
+          <p className="tv-dm-muted">{tr("tv.inputDirectOrKeypadHint")}</p>
+          <div data-tv-region="lan-name-input" data-tv-columns="1">
+            <input
+              type="text"
+              className="tv-input tv-lan-name-input"
+              data-tv-focus="lan-name-input"
+              aria-label={tr("lan.deviceName")}
+              autoComplete="off"
+              maxLength={32}
+              disabled={nameBusy}
+              value={nameDraft}
+              onChange={(e) => { setNameError(""); setNameDraft(e.target.value.slice(0, 32)); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleSaveName(); } }}
+            />
           </div>
           {nameError && <p role="alert" className="tv-lan-alert">{nameError}</p>}
           <div className="tv-lan-name-keypad" data-tv-region="lan-name-keypad" data-tv-columns="9">

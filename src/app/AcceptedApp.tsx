@@ -12,10 +12,11 @@ import { checkAppUpdateInBackground, useAppUpdateDialog } from "../shared/model/
 import { watchUpdateChecks } from "../shared/lib/updateSchedule";
 import { tr, useLocale } from "../shared/i18n";
 import { syncNativeVerifyTitle } from "../shared/lib/systemTheme";
-import BrowserVerifyOverlay from "../shared/ui/BrowserVerifyOverlay";
+import SleepTimerHost from "../shared/ui/SleepTimerHost";
 import { ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { initAutoLine, setAutoLineSupported } from "../shared/network/autoLine";
+import { probeNativeCapabilities } from "../features/playback/native/engine";
 
 const DesktopWindowBar = lazy(() => import("./shell/DesktopWindowBar").then((module) => ({ default: module.DesktopWindowBar })));
 const ResizeHandles = lazy(() => import("./shell/ResizeHandles"));
@@ -25,6 +26,7 @@ const SourceOnboarding = lazy(() => import("./startup/SourceOnboarding"));
 const SourceImportPrompt = lazy(() => import("./SourceImportPrompt"));
 const UpdateDialogHost = lazy(() => import("../features/settings/UpdateDialog"));
 const OledBurnInGuard = lazy(() => import("../shared/ui/OledBurnInGuard"));
+const BrowserVerifyOverlay = lazy(() => import("../shared/ui/BrowserVerifyOverlay"));
 
 const supportsCssMax = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("top", "max(1px, 2px)");
 function preSourceShellStyle(): CSSProperties | undefined {
@@ -240,6 +242,8 @@ function SourceGate() {
 
   useEffect(() => installAndroidBrowserFetchBridge(), []);
 
+  useEffect(() => { void probeNativeCapabilities(); }, []);
+
   const readyForApp =
     sourceState === "unsupported" ||
     (sourceState !== null && Boolean(sourceState.activeSourceId));
@@ -281,8 +285,13 @@ function SourceGate() {
         clearFile={clearPendingSourceFile}
         onImported={refreshSourceState}
       />
+      <SleepTimerHost />
       <LazyOledBurnInGuard />
-      {!isMobile && <BrowserVerifyOverlay />}
+      {!isMobile && (
+        <Suspense fallback={null}>
+          <BrowserVerifyOverlay />
+        </Suspense>
+      )}
     </>
   );
 }

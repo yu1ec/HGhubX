@@ -2,13 +2,13 @@
 @layer components {
 .scroll-edge-controls {
   position: absolute;
-  right: calc(var(--sar, 0px) + 16px);
-  bottom: calc(var(--sab, 0px) + 20px);
+  right: calc(var(--sar, 0px) + 12px);
+  bottom: calc(var(--sab, 0px) + 14px);
   z-index: 20;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   opacity: 0;
   transform: translateY(8px) scale(0.92);
   pointer-events: none;
@@ -76,9 +76,9 @@ html[data-ios-duo-bar-edge="right"] .plat-ios .ios-tab-active .scroll-edge-contr
   padding: 0;
   border-radius: 999px;
   border: 1px solid var(--ios-edge);
-  background: var(--ios-glass-solid, var(--p-s2));
+  background: var(--p-s1);
   color: var(--p-on);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 0.22), inset 0 1px 0 var(--ios-highlight);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
   transition:
     background-color 0.16s ease,
     border-color 0.16s ease,
@@ -87,9 +87,9 @@ html[data-ios-duo-bar-edge="right"] .plat-ios .ios-tab-active .scroll-edge-contr
     opacity 0.16s ease;
 }
 
-html.theme-light:not(.theme-dynamic) .scroll-edge-btn.ios-button {
+html.theme-light .scroll-edge-btn.ios-button {
   border-color: var(--ios-edge);
-  box-shadow: 0 6px 18px rgb(30 28 22 / 0.12), inset 0 1px 0 var(--ios-highlight);
+  box-shadow: 0 4px 14px rgb(30 28 22 / 0.12);
 }
 
 .scroll-edge-btn.ios-button:active {

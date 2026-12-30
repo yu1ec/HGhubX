@@ -10,7 +10,8 @@
 
 .hg-dm-range {
   width: 100%;
-  accent-color: var(--p-primary, #e25372);
+  min-height: 28px;
+  accent-color: var(--p-accent, var(--p-primary, #e25372));
   cursor: pointer;
 }
 
@@ -21,13 +22,14 @@
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 12px;
-  background: var(--p-surface-hi, rgba(255, 255, 255, 0.08));
-  color: var(--p-on-surface, #fff);
-  border: 1px solid var(--p-outline, rgba(255, 255, 255, 0.14));
+  background: var(--p-s2);
+  color: var(--p-on);
+  border: 1px solid var(--ios-edge);
 }
 
 .hg-dm-chip button {
-  opacity: 0.7;
+  opacity: 0.72;
+  color: inherit;
   line-height: 1;
 }
 
@@ -39,11 +41,13 @@
   display: flex;
   flex-direction: column;
   height: auto;
+  max-height: 82vh;
   max-height: min(640px, 82dvh);
   min-height: 0;
 }
 
 .hg-dm-sheet-dialog {
+  max-height: 84vh;
   max-height: min(720px, 84dvh);
 }
 
@@ -152,7 +156,7 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
 
 .hg-dm-field label {
   font-size: 12px;
-  color: var(--p-on-surface-mut, rgba(255, 255, 255, 0.66));
+  color: var(--p-mut);
 }
 
 .hg-dm-server-card {
@@ -162,8 +166,9 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   gap: 8px;
   padding: 12px;
   border-radius: 12px;
-  border: 1px solid var(--p-outline, rgba(255, 255, 255, 0.12));
-  background: var(--p-surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--ios-edge);
+  background: var(--p-s1);
+  color: var(--p-on);
 }
 
 .hg-dm-list-btn {
@@ -175,17 +180,17 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   gap: 8px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--p-outline, rgba(255, 255, 255, 0.1));
-  background: var(--p-surface, rgba(255, 255, 255, 0.04));
-  color: var(--p-on-surface, #fff);
+  border: 1px solid var(--ios-edge);
+  background: var(--p-s1);
+  color: var(--p-on);
   text-align: left;
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .hg-dm-list-btn:hover,
 .hg-dm-list-btn.is-active {
-  background: var(--p-surface-hi, rgba(255, 255, 255, 0.1));
-  border-color: var(--p-primary, #e25372);
+  background: var(--p-s2);
+  border-color: var(--p-accent, var(--p-primary, #e25372));
 }
 
 .hg-dm-grid-eps {
@@ -199,8 +204,8 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   flex-shrink: 0;
   flex-direction: column;
   border-radius: 12px;
-  border: 1px solid var(--ios-edge, rgba(255, 255, 255, 0.1));
-  background: var(--p-surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--ios-edge);
+  background: var(--p-s1);
   box-shadow: none;
   overflow: hidden;
 }
@@ -305,6 +310,11 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
 }
 
 @media (pointer: coarse) {
+  .hg-dm-range {
+    min-height: 44px;
+    height: 44px;
+  }
+
   .hg-dm-footer > .ios-button {
     flex: 1 1 0%;
     min-height: 44px;
@@ -312,23 +322,23 @@ html[data-size-class="expanded"] .ios-overlay-sheet[data-sheet-variant="companio
   }
 
   .hg-dm-card-btn.ios-button {
-    min-height: 38px;
-    min-block-size: 38px !important;
+    min-height: 44px;
+    min-block-size: 44px !important;
   }
 
   .hg-dm-icon-act.ios-button {
-    width: 38px;
-    height: 38px;
-    min-width: 38px;
-    min-inline-size: 38px !important;
-    min-height: 38px;
-    min-block-size: 38px !important;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-inline-size: 44px !important;
+    min-height: 44px;
+    min-block-size: 44px !important;
   }
 
   .hg-dm-action-btn.ios-button,
   .hg-dm-offset-btn.ios-button {
-    min-height: 38px;
-    min-block-size: 38px !important;
+    min-height: 44px;
+    min-block-size: 44px !important;
   }
 }
 

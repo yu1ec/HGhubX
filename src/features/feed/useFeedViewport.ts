@@ -352,36 +352,70 @@ export function useFeedViewport({
     anchorNow(box);
   }, [boxRef, effectiveVideoIds, index, position.id, position.index, allowed, active, fs, fullscreen, vpLandscape, duo.pose, orientTransition, clearGoSettle]);
 
-  /* 容器高度变化（横竖屏旋转、进出全屏、地址栏/分屏缩放）时立刻按当前 index 重锚 scrollTop，
-     防止浏览器在布局重排期间派发的 scroll 事件拿旧 scrollTop / 新 clientHeight 错切视频（#337）。 */
+  // Hidden or collapsed desktop WebViews can lose scrollTop without a net height
+  // change. Keep the committed item authoritative until the box is measurable again.
+  const restorePending = useRef(false);
+  const deferDesktopScroll = useCallback(() => {
+    restorePending.current = true;
+    anchoredScroll.current = null;
+    suppressScroll(0);
+  }, [suppressScroll]);
+  const syncBox = useCallback(() => {
+    if (!activeRef.current) {
+      needsReanchorRef.current = true;
+      return;
+    }
+    syncViewportIfChanged();
+    const box = boxRef.current;
+    if (!box) return;
+    const h = measureFeedStepHeight(box);
+    if (isDesktop && (document.hidden || h <= 0)) {
+      deferDesktopScroll();
+      return;
+    }
+    if (h <= 0) return;
+    const restoring = restorePending.current;
+    const heightDelta = Math.abs(h - lastBoxHeightRef.current);
+    if (!restoring && lastBoxHeightRef.current > 0 && heightDelta <= 0.01) return;
+    const idx = idxRef.current;
+    if (idx < 0) return;
+    restorePending.current = false;
+    lastBoxHeightRef.current = h;
+    const top = (fsRef.current || fullscreenRef.current) ? 0 : measureFeedItemTop(box, idx, h);
+    if (restoring || heightDelta > 1 || Math.abs(box.scrollTop - top) > 1) {
+      suppressScroll(350);
+      if (restoring && renderIndexRef.current !== idx) {
+        renderIndexRef.current = idx;
+        setRenderIndex(idx);
+      }
+      if (Math.abs(box.scrollTop - top) > 1) {
+        anchoredScroll.current = top;
+        box.scrollTop = top;
+      }
+    }
+  }, [boxRef, isDesktop, syncViewportIfChanged, deferDesktopScroll, suppressScroll]);
+
+  // ResizeObserver alone misses same-size restores. Cancel both swipe and
+  // smooth-scroll commits on hide; an explicit background "next" still wins.
+  useLayoutEffect(() => {
+    if (!isDesktop || !active) return;
+    const visibility = () => {
+      deferDesktopScroll();
+      if (!document.hidden) syncBox();
+    };
+    document.addEventListener("visibilitychange", visibility);
+    if (document.hidden || restorePending.current) visibility();
+    return () => document.removeEventListener("visibilitychange", visibility);
+  }, [isDesktop, active, deferDesktopScroll, syncBox]);
+
+  /* 高度变化时按当前 index 重锚，不能用旧 scrollTop / 新 clientHeight 切视频（#337）。 */
   useEffect(() => {
     const el = boxRef.current;
     if (!el || typeof ResizeObserver === "undefined") return undefined;
-    const ro = new ResizeObserver(() => {
-      if (!activeRef.current) {
-        needsReanchorRef.current = true;
-        return;
-      }
-      syncViewportIfChanged();
-      const box = boxRef.current;
-      if (!box) return;
-      const h = measureFeedStepHeight(box);
-      if (h <= 0) return;
-      const heightDelta = Math.abs(h - lastBoxHeightRef.current);
-      if (lastBoxHeightRef.current > 0 && heightDelta <= 0.01) return;
-      lastBoxHeightRef.current = h;
-      const top = (fsRef.current || fullscreenRef.current) ? 0 : measureFeedItemTop(box, idxRef.current, h);
-      if (heightDelta > 1 || Math.abs(box.scrollTop - top) > 1) {
-        suppressScroll(350);
-        if (Math.abs(box.scrollTop - top) > 1) {
-          anchoredScroll.current = top;
-          box.scrollTop = top;
-        }
-      }
-    });
+    const ro = new ResizeObserver(syncBox);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [boxRef, syncViewportIfChanged, suppressScroll, allowed]);
+  }, [boxRef, syncBox, allowed]);
 
   const resolveSwipe = useCallback((target: number) => {
     const prev = idxRef.current;
@@ -475,6 +509,10 @@ export function useFeedViewport({
     const el = boxRef.current;
     if (!el) return;
     const h = measureFeedStepHeight(el);
+    if (isDesktop && (document.hidden || h <= 0 || restorePending.current)) {
+      syncBox();
+      return;
+    }
     if (h <= 0) return;
     if (performance.now() < suppressScrollUntilRef.current) {
       const top = measureFeedItemTop(el, idxRef.current, h);
@@ -547,7 +585,23 @@ export function useFeedViewport({
       }
       resolveSwipe(i);
     }, 150);
-  }, [boxRef, pinchRef, effectiveVideoIds.length, resolveSwipe, suppressScroll, clearGoSettle, scheduleGoSettle, mode]);
+  }, [boxRef, pinchRef, effectiveVideoIds.length, resolveSwipe, suppressScroll, clearGoSettle, scheduleGoSettle, mode, isDesktop, syncBox]);
+
+  // An automatic transition must never stack on top of a manual gesture or a pending scroll.
+  const canAutoAdvance = () => activeRef.current && idxRef.current === index
+    && idsRef.current[index] === curId && renderIndexRef.current === index
+    && !draggingRef.current && !pinchRef.current && !scrollAnimRef.current && !pendingGoRef.current;
+
+  // Commit an automatic transition before returning. A smooth-scroll completion
+  // must not overwrite a subsequent selection, cancellation or sleep-timer stop.
+  const advanceAfterEnd = (expectedId: number) => {
+    const target = index + 1;
+    if (!canAutoAdvance() || idsRef.current[target] !== expectedId) return;
+    window.clearTimeout(swipeTimer.current);
+    resolveSwipe(target);
+    setRenderIndex(target);
+    if (mode === "home" && target >= idsRef.current.length - 3) onNearEndRef.current?.();
+  };
 
   const go = useCallback((delta: number) => {
     if (!effectiveVideoIds.length) return;
@@ -556,6 +610,8 @@ export function useFeedViewport({
     if (fs || fullscreenRef.current || isNativePipActive() || (typeof document !== "undefined" && document.hidden)) {
       clearGoSettle();
       resolveSwipe(next);
+      setRenderIndex(next);
+      if (mode === "home" && next >= idsRef.current.length - 3) onNearEndRef.current?.();
       return;
     }
     const el = boxRef.current;
@@ -581,7 +637,7 @@ export function useFeedViewport({
     pendingGoRef.current = { target: next, id: targetId, el, height: h, targetTop, deadline: performance.now() + 900 };
     el.scrollTo({ top: targetTop, behavior: "smooth" });
     scheduleGoSettle(550);
-  }, [boxRef, fs, isDesktop, effectiveVideoIds.length, resolveSwipe, clearGoSettle, animateMobileScroll, scheduleGoSettle]);
+  }, [boxRef, fs, isDesktop, mode, effectiveVideoIds.length, resolveSwipe, clearGoSettle, animateMobileScroll, scheduleGoSettle]);
 
   const dragFeed = useCallback((dy: number) => {
     if (isDesktop || !activeRef.current || fsRef.current || fullscreenRef.current || pinchRef.current
@@ -1190,6 +1246,8 @@ export function useFeedViewport({
     duo,
     orientTransition,
     onScroll,
+    canAutoAdvance,
+    advanceAfterEnd,
     go,
     dragFeed,
     settleDrag,

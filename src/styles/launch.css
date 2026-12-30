@@ -97,7 +97,7 @@
   align-items: baseline;
   margin-top: 26px;
   font-size: clamp(29px, 7vw, 36px);
-  font-weight: 800;
+  font-weight: var(--hg-fw-800, 800);
   line-height: 1.2;
   letter-spacing: -1.6px;
   will-change: transform, opacity;

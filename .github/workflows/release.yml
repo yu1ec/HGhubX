@@ -182,8 +182,11 @@ jobs:
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
         run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - name: 准备内置 LGPL libmpv
+        shell: bash
+        run: node scripts/stage-desktop-libmpv.mjs windows
       - name: 构建（NSIS 安装包）
-        run: pnpm tauri build --bundles nsis
+        run: pnpm tauri build --bundles nsis --config src-tauri/target/bundled-libmpv/windows/tauri.bundle.json
       - name: 收集产物（安装包 + 便携包）
         shell: pwsh
         run: |
@@ -194,9 +197,19 @@ jobs:
           if (-not (Test-Path $bin)) {
             $bin = (Get-ChildItem "src-tauri/target/release" -Filter *.exe | Select-Object -First 1).FullName
           }
-          Copy-Item $bin "artifacts/HGhubX.exe"
-          Compress-Archive -Path "artifacts/HGhubX.exe" -DestinationPath "artifacts/HGhubX_${v}_x64_portable.zip" -Force
-          Remove-Item "artifacts/HGhubX.exe"
+          $portable = "artifacts/portable-staging"
+          if (Test-Path $portable) { Remove-Item -Recurse -Force $portable }
+          New-Item -ItemType Directory -Force "$portable/lib" | Out-Null
+          Copy-Item $bin "$portable/HGhubX.exe"
+          Copy-Item "src-tauri/target/bundled-libmpv/windows/libmpv-2.dll" "$portable/lib/libmpv-2.dll"
+          Copy-Item "src-tauri/target/bundled-libmpv/windows/LIBMPV-LGPL-NOTICE.txt" "$portable/lib/LIBMPV-LGPL-NOTICE.txt"
+          Compress-Archive -Path "$portable/*" -DestinationPath "artifacts/HGhubX_${v}_x64_portable.zip" -Force
+          Remove-Item -Recurse -Force $portable
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead("artifacts/HGhubX_${v}_x64_portable.zip")
+          $hasMpv = $zip.Entries.FullName -contains "lib/libmpv-2.dll"
+          $zip.Dispose()
+          if (-not $hasMpv) { throw "Portable zip missing lib/libmpv-2.dll" }
           Get-ChildItem artifacts | Select-Object Name, Length
       - name: 使用临时密钥验证 NSIS 更新签名
         if: needs.preflight.outputs.updater_mode == 'verify'
@@ -350,6 +363,17 @@ jobs:
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
         run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - name: 缓存 macOS arm64 内置 LGPL libmpv
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/target/bundled-libmpv/macos-arm64
+          key: macos-libmpv-lgpl-arm64-v0.41.0-${{ hashFiles('scripts/build-macos-libmpv-lgpl.sh') }}
+      - name: 缓存 macOS x86_64 内置 LGPL libmpv
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.quick) }}
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/target/bundled-libmpv/macos-x86_64
+          key: macos-libmpv-lgpl-x86_64-v0.41.0-${{ hashFiles('scripts/build-macos-libmpv-lgpl.sh') }}
       - name: 构建并分别打包（arm64 / x86_64 dmg）
         shell: bash
         run: |
@@ -368,9 +392,10 @@ jobs:
             TARGET="${spec%%:*}"
             ARCH="${spec##*:}"
             node scripts/fetch-ffmpeg.mjs "$TARGET"
+            node scripts/stage-desktop-libmpv.mjs macos --arch "$ARCH"
             TAURI_BUNDLER_DMG_IGNORE_CI=true pnpm tauri build \
               --target "$TARGET" \
-              --config '{"build":{"beforeBuildCommand":""},"bundle":{"macOS":{"dmg":{"background":"target/dmg-background.tiff"}}}}'
+              --config "src-tauri/target/bundled-libmpv/macos-${ARCH}/tauri.bundle.json"
             BIN="src-tauri/target/$TARGET/release/hghubx"
             lipo -info "$BIN"
             archs="$(lipo -archs "$BIN" | xargs)"
@@ -378,6 +403,14 @@ jobs:
               echo "::error::Binary $TARGET expected single slice '$ARCH', got '$archs'"
               exit 1
             fi
+            BUNDLED_MPV="src-tauri/target/$TARGET/release/bundle/macos/HGhubX.app/Contents/Frameworks/libmpv.2.dylib"
+            test -f "$BUNDLED_MPV"
+            mpv_archs="$(lipo -archs "$BUNDLED_MPV" | xargs)"
+            if [ "$mpv_archs" != "$ARCH" ]; then
+              echo "::error::Bundled libmpv.2.dylib for $TARGET expected single slice '$ARCH', got '$mpv_archs'"
+              exit 1
+            fi
+            codesign --verify --deep --strict "src-tauri/target/$TARGET/release/bundle/macos/HGhubX.app"
           done
       - name: 收集产物
         env:
@@ -473,10 +506,17 @@ jobs:
           workspaces: src-tauri -> target
           key: ios-xcode27
       - uses: ./.github/actions/setup-ios-project
+      - name: 缓存 iOS LGPL MPVKit Swift Package 产物
+        uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: src-tauri/target/ios-spm
+          key: ios-mpvkit-spm-1.1.1-v1
       - name: 构建并打包 ipa
         shell: bash
         env:
           APP_VERSION: ${{ needs.preflight.outputs.version }}
+          HGHUBX_IOS_MPV: "1"
         run: |
           bash scripts/build-ios-unsigned.sh "$APP_VERSION"
           TMP_PLIST="$(mktemp)"
@@ -527,8 +567,16 @@ jobs:
           UPDATER_MODE: ${{ needs.preflight.outputs.updater_mode }}
         shell: bash
         run: node scripts/desktop-updater-release.mjs prepare "$UPDATER_MODE"
+      - name: 缓存 Linux 内置 LGPL libmpv
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/target/bundled-libmpv/linux
+          key: linux-libmpv-lgpl-v0.41.0-${{ hashFiles('scripts/build-linux-libmpv-lgpl.sh') }}
+      - name: 准备并校验 Linux LGPL libmpv
+        shell: bash
+        run: node scripts/stage-desktop-libmpv.mjs linux
       - name: 构建（deb / rpm）
-        run: pnpm tauri build
+        run: pnpm tauri build --config src-tauri/target/bundled-libmpv/linux/tauri.bundle.json
       - name: 收集产物
         shell: bash
         run: |
@@ -536,6 +584,12 @@ jobs:
           mkdir -p artifacts
           cp src-tauri/target/release/bundle/deb/*.deb "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb"
           cp src-tauri/target/release/bundle/rpm/*.rpm "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm"
+          dpkg-deb -c "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb" | grep -E "(^|[[:space:]./])usr/lib/hghubx/libmpv\.so\.2$"
+          dpkg-deb -c "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_amd64.deb" | grep -E "(^|[[:space:]./])usr/lib/hghubx/LIBMPV-LGPL-NOTICE\.txt$"
+          if command -v rpm >/dev/null 2>&1; then
+            rpm -qlp "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm" | grep -F "/usr/lib/hghubx/libmpv.so.2"
+            rpm -qlp "artifacts/HGhubX_${{ needs.preflight.outputs.version }}_x86_64.rpm" | grep -F "/usr/lib/hghubx/LIBMPV-LGPL-NOTICE.txt"
+          fi
           ls -lh artifacts
       - name: 使用临时密钥验证 Linux 更新签名
         if: needs.preflight.outputs.updater_mode == 'verify'
@@ -691,7 +745,7 @@ jobs:
             --ci \
             --target aarch64 \
             --ignore-version-mismatches \
-            --config '{"build":{"beforeBuildCommand":""}}'
+            --config '{"build":{"beforeBuildCommand":""},"bundle":{"icon":["icons/ohos/app-foreground.png","icons/ohos/app-background.png","icons/ohos/app-starticon.png"]}}'
           build_rc=$?
           set -e
           echo "cargo tauri ohos build exited with: $build_rc"

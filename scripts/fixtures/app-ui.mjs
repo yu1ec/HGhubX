@@ -120,6 +120,7 @@ export function installFixture({ theme, titles, metrics = [], metricPages = 1, m
     unregisterCallback(id) { callbacks.delete(id); },
     async invoke(command, args = {}) {
       if (command === "app_boot") return { user: null, logged_in: false, strict_security: true, base: "https://fixture.invalid" };
+      if (command === "native_player_capabilities") return { available: false, backend: "none", protocols: [], hevc: false, decoderModes: [] };
       if (command === "source_state") return {
         activeSourceId: "fixture-source",
         allowUntrusted: true,

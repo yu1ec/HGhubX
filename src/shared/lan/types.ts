@@ -16,6 +16,8 @@ export const LAN_EVENTS = {
   syncReceived: "hg:lan-sync-received",
   handoff: "hg:lan-handoff",
   sourceCookiesUpdated: "hg:source-cookies-updated",
+  danmakuPushed: "hg:lan-danmaku-pushed",
+  proxyPushed: "hg:lan-proxy-pushed",
 } as const;
 
 export type LanSessionInfo = {
@@ -138,6 +140,8 @@ export type LanSourceLibraryBucket = {
 export type LanSourceOrgEntry = {
   alias?: string | null;
   group?: string | null;
+  /** Ordered group names, including the legacy primary group. IDs are device-local. */
+  groups?: readonly string[];
   note?: string | null;
   pinned?: boolean;
 };
@@ -151,6 +155,43 @@ export type LanSyncPlaybackPrefs = {
   preferHevc?: boolean | null;
   autoLine?: boolean | null;
   lineBySource?: Record<string, string>;
+  skipIntroSecs?: number | null;
+  skipOutroSecs?: number | null;
+  hlsAdFilter?: boolean | null;
+  autoplayNext?: boolean | null;
+};
+
+export type LanDanmakuServer = {
+  id: string;
+  name: string;
+  url: string;
+  token?: string | null;
+  allowLocalHttp: boolean;
+  enabled: boolean;
+};
+
+export type LanSyncDanmakuConfig = {
+  updatedAt?: number | null;
+  enabled?: boolean | null;
+  autoMatchMode?: "selected" | "all" | null;
+  autoLoadSources?: Record<string, boolean>;
+  servers: LanDanmakuServer[];
+  mergeDuplicates?: boolean | null;
+  blockTop?: boolean | null;
+  blockBottom?: boolean | null;
+  blockScroll?: boolean | null;
+  blockColor?: boolean | null;
+  blockedKeywords: string[];
+};
+
+export type LanSyncNetworkProxy = {
+  mode: "system" | "custom" | "off";
+  url?: string | null;
+};
+
+export type LanProxyPushedEvent = {
+  mode: "system" | "custom" | "off";
+  effective?: string;
 };
 
 export type LanSyncPayload = {
@@ -158,6 +199,8 @@ export type LanSyncPayload = {
   contentPrefs?: LanSyncContentPrefs | null;
   sourceOrg?: Record<string, LanSourceOrgEntry>;
   playbackPrefs?: LanSyncPlaybackPrefs | null;
+  danmakuConfig?: LanSyncDanmakuConfig | null;
+  networkProxy?: LanSyncNetworkProxy | null;
 };
 
 export type LanSyncStateResult = {

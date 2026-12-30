@@ -2,9 +2,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isAndroid, isHarmony, isIos } from "../api/api";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
-import { applyDynamicColor } from "./dynamicColor";
 
 export type ResolvedTheme = "dark" | "light";
+
+const DEFAULT_DARK_META_COLOR = "#07080b";
+const DEFAULT_LIGHT_META_COLOR = "#f3f5f8";
+
+export function resolveThemeColorMeta(theme: ResolvedTheme): string {
+  return theme === "light" ? DEFAULT_LIGHT_META_COLOR : DEFAULT_DARK_META_COLOR;
+}
+
+export function syncThemeColorMeta(theme: ResolvedTheme): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  const nextMeta = resolveThemeColorMeta(theme);
+  if (meta && meta.content !== nextMeta) meta.content = nextMeta;
+}
 
 type AndroidSystemBarBridge = {
   setSystemBarTheme?: (dark: boolean) => void;
@@ -177,7 +192,7 @@ function applyPreStoreTheme(theme: ResolvedTheme): void {
   root.classList.toggle("theme-light", theme === "light");
   root.style.colorScheme = theme;
   root.dataset.theme = theme;
-  applyDynamicColor(theme);
+  syncThemeColorMeta(theme);
   syncNativeSystemBarTheme(theme);
   syncNativeAppTheme(theme);
 }

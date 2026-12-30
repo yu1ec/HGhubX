@@ -1133,11 +1133,11 @@ pub(crate) fn clear_all_sources() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn status_for_source(source_id: &str) -> SourceCookieStatus {
-    ensure_jar_loaded(source_id);
-    let now = Instant::now();
-    let g = STORE.read().unwrap_or_else(|e| e.into_inner());
-
+fn status_for_source_locked(
+    g: &ClearanceStore,
+    source_id: &str,
+    now: Instant,
+) -> SourceCookieStatus {
     let mut manual_names: HashSet<String> = HashSet::new();
     let mut clearance_names: HashSet<String> = HashSet::new();
     let mut combined_names: HashSet<String> = HashSet::new();
@@ -1210,12 +1210,94 @@ pub(crate) fn status_for_source(source_id: &str) -> SourceCookieStatus {
     }
 }
 
+pub(crate) fn status_for_source(source_id: &str) -> SourceCookieStatus {
+    ensure_jar_loaded(source_id);
+    let now = Instant::now();
+    let g = STORE.read().unwrap_or_else(|e| e.into_inner());
+    status_for_source_locked(&g, source_id, now)
+}
+
 pub(crate) fn list_all_source_cookie_statuses(
     sources: &[(String, String)],
 ) -> Vec<SourceCookieOverviewItem> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let (root, missing): (Option<PathBuf>, Vec<String>) = {
+        let g = STORE.read().unwrap_or_else(|e| e.into_inner());
+        let Some(ref root) = g.root else {
+            return build_cookie_overview(&g, sources);
+        };
+        let missing: Vec<String> = sources
+            .iter()
+            .filter_map(|(id, _)| {
+                (is_safe_id(id) && !g.loaded.contains(id.as_str())).then(|| id.clone())
+            })
+            .collect();
+        (Some(root.clone()), missing)
+    };
+    if let Some(root) = root {
+        if !missing.is_empty() {
+            let loaded: Vec<(String, Option<SourcePersistedJar>)> = if missing.len() < 8 {
+                missing
+                    .into_iter()
+                    .map(|id| {
+                        let jar = read_jar_from_disk(&root, &id);
+                        (id, jar)
+                    })
+                    .collect()
+            } else {
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .clamp(2, 4)
+                    .min(missing.len());
+                let chunk_size = missing.len().div_ceil(workers);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for chunk in missing.chunks(chunk_size) {
+                        let root_ref = &root;
+                        handles.push(scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|id| (id.clone(), read_jar_from_disk(root_ref, id)))
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    let mut merged = Vec::with_capacity(missing.len());
+                    for handle in handles {
+                        if let Ok(part) = handle.join() {
+                            merged.extend(part);
+                        }
+                    }
+                    merged
+                })
+            };
+            let mut g = STORE.write().unwrap_or_else(|e| e.into_inner());
+            if g.root.as_deref() == Some(root.as_path()) {
+                for (id, jar_opt) in loaded {
+                    if !g.loaded.contains(&id) {
+                        if let Some(jar) = jar_opt {
+                            g.persisted.insert(id.clone(), jar);
+                        }
+                        g.loaded.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    let g = STORE.read().unwrap_or_else(|e| e.into_inner());
+    build_cookie_overview(&g, sources)
+}
+
+fn build_cookie_overview(
+    g: &ClearanceStore,
+    sources: &[(String, String)],
+) -> Vec<SourceCookieOverviewItem> {
+    let now = Instant::now();
     let mut out = Vec::new();
     for (source_id, source_name) in sources {
-        let status = status_for_source(source_id);
+        let status = status_for_source_locked(g, source_id, now);
         if status.cookie_count > 0 {
             out.push(SourceCookieOverviewItem {
                 source_id: source_id.clone(),

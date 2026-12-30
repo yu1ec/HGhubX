@@ -113,6 +113,8 @@ pub struct PlaybackCapabilities {
     #[serde(default)]
     pub mp4: bool,
     #[serde(default)]
+    pub flv: bool,
+    #[serde(default)]
     pub subtitles: bool,
     #[serde(default)]
     pub qualities: bool,
@@ -1431,6 +1433,23 @@ pub(crate) fn is_wildcard_origin(raw: &str) -> bool {
     parse_wildcard_origin(raw).is_some()
 }
 
+/// Return deduplicated fixed (non-wildcard) origins preserving declaration order.
+pub(crate) fn fixed_origins(origins: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for origin in origins {
+        if is_wildcard_origin(origin) {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(origin))
+        {
+            out.push(origin.clone());
+        }
+    }
+    out
+}
+
 fn fast_exact_origin_match(target: &url::Url, entry: &str) -> Option<bool> {
     let (scheme, rest) = entry.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
@@ -1594,7 +1613,7 @@ pub fn validate_package(pkg: &SourcePackage) -> Result<(), String> {
         ));
     }
     let caps = &pkg.manifest.capabilities;
-    let has_playback = caps.playback.hls || caps.playback.mp4;
+    let has_playback = caps.playback.hls || caps.playback.mp4 || caps.playback.flv;
     let offline_demo = pkg.manifest.network.origins.is_empty()
         && pkg.manifest.network.media_origins.is_empty()
         && pkg.manifest.network.publish_origins.is_empty();

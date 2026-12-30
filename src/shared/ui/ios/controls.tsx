@@ -1,7 +1,6 @@
 import { Children, forwardRef, type ButtonHTMLAttributes, type CSSProperties, type FormHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { cn } from "../../lib/cn";
 import { tr } from "../../i18n";
-import { isAndroidMd3Supported } from "../../lib/dynamicColor";
 
 function hasClassToken(cls: string, token: string): boolean {
   const len = token.length;
@@ -17,7 +16,9 @@ function hasClassToken(cls: string, token: string): boolean {
 }
 
 function isCardButtonClass(cls: string): boolean {
-  if (!cls || !cls.includes("ios-")) return false;
+  if (!cls) return false;
+  if (cls.includes("continue-card")) return true;
+  if (!cls.includes("ios-")) return false;
   return (
     cls.includes("ios-poster")
     || cls.includes("ios-row-card")
@@ -25,17 +26,6 @@ function isCardButtonClass(cls: string): boolean {
     || cls.includes("ios-account-card")
     || cls.includes("ios-collection-link")
     || cls.includes("ios-topic-card")
-  );
-}
-
-function isNoRippleClass(cls: string): boolean {
-  if (!cls || (!cls.includes("ios-") && !cls.includes("win-"))) return false;
-  return (
-    hasClassToken(cls, "ios-switch")
-    || hasClassToken(cls, "ios-overlay-backdrop")
-    || hasClassToken(cls, "ios-mobile-nav-item")
-    || hasClassToken(cls, "win-caption-tool")
-    || hasClassToken(cls, "ios-poster")
   );
 }
 
@@ -47,11 +37,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 }, ref) {
   const intent = variant ?? (className && (hasClassToken(className, "bg-primary") || hasClassToken(className, "brand-grad")) ? "primary" : "ghost");
   const card = (props.style?.paddingTop !== undefined || props.style?.aspectRatio !== undefined) || isCardButtonClass(className);
-  // MdRipple.tsx already gates pointerdown on html.theme-md3, so avoid a per-button store subscription.
-  const ripple = isAndroidMd3Supported() && props.role !== "switch" && !isNoRippleClass(className);
   return <button {...props} ref={ref} type={type} disabled={disabled}
     data-ui="button" data-variant={intent} data-explicit-variant={variant || undefined} data-card={card || undefined}
-    data-md3-ripple={ripple ? "1" : undefined}
     className={cn("ios-button", `ios-button-${intent}`, className)}>
     {children}
   </button>;

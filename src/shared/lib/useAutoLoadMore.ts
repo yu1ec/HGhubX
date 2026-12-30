@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useContext, useEffect, useRef, type RefObject } from "react";
+import { PageCoveredContext } from "../model/pageVisibility";
 
 /** 连续出现该数量个过滤后全空分页时，暂停自动续载并显示手动兜底按钮，防止死循环请求。 */
 export const AUTO_LOAD_EMPTY_PAGE_LIMIT = 2;
@@ -24,13 +25,14 @@ export function useAutoLoadMore({
   rootMargin = "300px",
   thresholdPx = 360,
 }: Options) {
+  const covered = useContext(PageCoveredContext);
   const onLoadMoreRef = useRef(onLoadMore);
   onLoadMoreRef.current = onLoadMore;
 
   useEffect(() => {
     const scroller = scrollRef.current;
     const sentinel = sentinelRef.current;
-    if (!enabled || !scroller || !sentinel) return;
+    if (!enabled || covered || !scroller || !sentinel) return;
 
     let triggered = false;
     const fire = () => {
@@ -79,5 +81,5 @@ export function useAutoLoadMore({
       if (!io) scroller.removeEventListener("scroll", onScroll);
       io?.disconnect();
     };
-  }, [enabled, watchKey, rootMargin, thresholdPx, scrollRef, sentinelRef]);
+  }, [enabled, covered, watchKey, rootMargin, thresholdPx, scrollRef, sentinelRef]);
 }

@@ -12,7 +12,7 @@ pub use probe::{auto_pick, health, probe, try_main, Hit};
 
 #[cfg(test)]
 mod tests {
-    use super::probe::{auto_candidates, healthy_video_data, pick_from_hits, Hit};
+    use super::probe::{auto_candidates, auto_fallback_candidates, healthy_video_data, pick_from_hits, Hit};
     use serde_json::{json, Value};
 
     #[test]
@@ -77,5 +77,18 @@ mod tests {
         });
         assert_eq!(candidates, ["https://published.example"]);
         assert!(auto_candidates(&[], "https://restored.example", |_| true).is_empty());
+    }
+
+    #[test]
+    fn auto_fallback_candidates_balance_fixed_and_trusted_mirrors() {
+        let origins = ["https://Main.example", "https://main.example", "https://b1.example", "https://b2.example"].map(String::from);
+        assert_eq!(auto_fallback_candidates(&origins, &[], "https://b2.example", |_| true), ["https://b2.example", "https://b1.example"]);
+        let many: Vec<String> = (0..13).map(|i| format!("https://f{i}.example")).collect();
+        let items = [json!({"url": "https://m1.example"}), json!({"url": "https://m2.example"}), json!({"url": "https://m3.example"})];
+        let mixed = auto_fallback_candidates(&many, &items, "https://m2.example", |_| true);
+        assert_eq!(mixed.len(), 10);
+        assert_eq!(mixed[0], "https://m2.example");
+        assert!(["https://m1.example", "https://m3.example"].iter().all(|m| mixed.iter().any(|u| u == m)));
+        assert!(!mixed.iter().any(|u| u == "https://f0.example"));
     }
 }

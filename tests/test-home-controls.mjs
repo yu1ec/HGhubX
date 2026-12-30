@@ -232,15 +232,11 @@ try {
   await page.locator(".playback-settings-sheet").waitFor();
   await page.waitForTimeout(350);
   await page.screenshot({ path: path.join(output, "home-settings-portrait.png") });
-  // Quick Control Center 4-column tiles (mute, lock, favorite, like, comments, swipe, episodes, replay; no software volume slider)
-  assert.equal(await page.locator(".playback-quick-tile").count(), 8);
+  // Portrait Quick Control Center hosts playback-only tiles (mute, lock, swipe, episodes, replay; social rail stays on screen, no software volume slider)
+  assert.equal(await page.locator(".playback-quick-tile").count(), 5);
   assert.equal(await page.locator(".playback-settings-sheet input[type='range']").count(), 0, "Mobile Quick Control Center must not render a software volume slider");
   await page.locator('[data-quick-action="mute"]').click();
   assert.equal(await probe("muted"), true);
-  await page.locator('[data-quick-action="favorite"]').click();
-  assert.equal(await probe("collected"), true);
-  await page.locator('[data-quick-action="like"]').click();
-  assert.equal(await probe("liked"), true);
   await page.locator('[data-quick-action="swipeEpisode"]').click();
   assert.equal(await probe("swipeEp"), true);
   const hdToggle = page.locator(".playback-setting-row").filter({ hasText: "优先高清" }).getByRole("switch");
@@ -248,8 +244,8 @@ try {
   await hdToggle.click();
   assert.equal(await probe("preferHevc"), false);
   assert.equal(await page.locator(".feed-current-quality").innerText(), "SD");
-  await page.getByRole("button", { name: "倍速 3 倍", exact: true }).click();
-  assert.equal(await probe("rate"), 3);
+  await page.getByRole("button", { name: "倍速 5 倍", exact: true }).click();
+  assert.equal(await probe("rate"), 5);
   await page.getByRole("button", { name: "倍速 1.5 倍", exact: true }).click();
   assert.equal(await probe("rate"), 1.5);
   await page.getByRole("button", { name: "铺满", exact: true }).click();
@@ -262,7 +258,7 @@ try {
   await page.locator('[data-quick-action="lockControls"]').click();
   assert.equal(await probe("locked"), true);
   await page.evaluate(() => window.homeControlsProbe.setLocked(false));
-  console.log("✓ Quick Control Center hosts 4-col quick actions, portrait direct lock, quality, fit, and 0.5x–3x rates");
+  console.log("✓ Quick Control Center hosts 4-col quick actions, portrait direct lock, quality, fit, and 0.5x–5x rates");
 
   await page.locator(".mobile-playback-episodes").click();
   await page.getByRole("button", { name: "详情", exact: true }).click();
@@ -301,7 +297,7 @@ try {
     const rect = button.getBoundingClientRect();
     return { label: button.getAttribute("aria-label"), bottom: rect.bottom };
   }));
-  assert.equal(landscapeRates.length, 7);
+  assert.equal(landscapeRates.length, 10);
   assert.ok(landscapeRates.every(rate => rate.bottom <= 390));
   await page.getByRole("button", { name: "关闭播放设置" }).click();
   console.log("✓ landscape keeps social actions in one column and opens playback settings as a right drawer");
@@ -309,6 +305,13 @@ try {
   await page.locator(".mobile-playback-fullscreen").click();
   await page.locator(".mobile-fs-controls").waitFor();
   await page.waitForTimeout(250);
+  await page.getByRole("button", { name: "更多播放设置" }).click();
+  await page.locator(".playback-settings-sheet").waitFor();
+  await page.locator('[data-quick-action="favorite"]').click();
+  assert.equal(await probe("collected"), true);
+  await page.locator('[data-quick-action="like"]').click();
+  assert.equal(await probe("liked"), true);
+  await page.getByRole("button", { name: "关闭播放设置" }).click();
   await page.screenshot({ path: path.join(output, "home-fullscreen-landscape.png") });
   await page.locator(".mobile-fs-controls .mobile-fs-exit").click();
   await page.locator(".mobile-fs-controls").waitFor({ state: "detached" });

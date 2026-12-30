@@ -5,7 +5,7 @@ import { api, catalogSortDefaultKey, fmt, isMobile } from "../../shared/api/api"
 import { cardIdentityKey } from "../../shared/api/cardKind";
 import type { Post, TagGroup, TopicCard, TopicDetail, VideoCard } from "../../shared/api/types";
 import { buildCardOpenPage } from "../../shared/model/cardOpen";
-import { ACTION_TOAST_SLOT, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
+import { ACTION_TOAST_SLOT, useAccountScope, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_PINNED_TOPICS, MAX_TAG_LENGTH, pinnedTopicsForSource, useContentPreferences, type PinnedTopic } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Masonry, MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
@@ -90,7 +90,8 @@ function writeDiscoveryCache<T>(baseKey: string, scopeKey: string, data: T, load
 /** Retain cached/last good result on refresh (SWR), and never expose another source/line's data. */
 function useDiscoveryData<T>(baseKey: string, request: () => Promise<T>) {
   const { lineEpoch, activeSource } = useSourceState();
-  const scopeKey = `${activeSource?.id ?? "default"}@${activeSource?.version ?? ""}@${activeSource?.installedAt ?? 0}:${lineEpoch}`;
+  const { accountScope } = useAccountScope();
+  const scopeKey = `${activeSource?.id ?? "default"}@${activeSource?.version ?? ""}@${activeSource?.installedAt ?? 0}:${accountScope}:${lineEpoch}`;
   const key = `${scopeKey}:${baseKey}`;
   const [state, setState] = useState<{ key: string; data: T | null; loading: boolean; error: string }>(() => {
     const cached = readDiscoveryCache<T>(baseKey, scopeKey);
@@ -328,7 +329,7 @@ const TopicPinCard = memo(function TopicPinCard({ topic, pinned, editing = false
           event.stopPropagation();
           onTogglePin(topic);
         }}
-        className={`ios-history-chip-remove z-[1] cursor-pointer opacity-0 pointer-events-none transition-opacity duration-150 group-hover/card:opacity-100 group-hover/card:pointer-events-auto group-focus-within/card:opacity-100 group-focus-within/card:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-2 focus-visible:outline-[var(--p-primary)] focus-visible:outline-offset-2 ${pinned ? "bg-primary text-on-primary border-transparent hover:opacity-90" : ""}`}
+        className={`ios-pin-corner-btn z-[1] cursor-pointer opacity-0 pointer-events-none transition-opacity duration-150 group-hover/card:opacity-100 group-hover/card:pointer-events-auto group-focus-within/card:opacity-100 group-focus-within/card:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-2 focus-visible:outline-[var(--p-primary)] focus-visible:outline-offset-2 ${pinned ? "bg-primary text-on-primary border-transparent hover:opacity-90" : ""}`}
       >
         {pinned ? <IPinF size={11} /> : <IPin size={11} />}
       </button>
@@ -490,6 +491,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
   const { push } = useNavigationActions();
   const toast = useToast();
   const { lineEpoch, activeSource } = useSourceState();
+  const { accountScope } = useAccountScope();
   // Server list sorts (catalog.sorts): when the source declares them, the
   // topic page offers them next to the video count row (TagPage pattern).
   const listSorts = useMemo<ServerSortOption[]>(
@@ -498,7 +500,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
   );
   const hasListSorts = listSorts.length > 0;
   const defaultOrderSort = hasListSorts ? catalogSortDefaultKey(activeSource?.catalog?.sorts) : "";
-  const sortScope = `${activeSource?.id ?? ""}:${slug}`;
+  const sortScope = `${activeSource?.id ?? ""}@${activeSource?.version ?? ""}@${activeSource?.installedAt ?? 0}:${accountScope}:${slug}`;
   const [orderSelection, setOrderSelection] = useState<{ scope: string; key: string } | null>(null);
   // A choice from another topic/source or a removed sort key falls back to the default.
   const rawOrderSort = orderSelection?.scope === sortScope ? orderSelection.key : defaultOrderSort;
@@ -592,7 +594,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     } finally {
       if (token === sequence.current) busy.current = false;
     }
-  }, [slug, lineEpoch, serverSort]);
+  }, [slug, lineEpoch, accountScope, serverSort]);
 
   const loadMore = () => {
     const current = stateRef.current;
@@ -675,7 +677,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
         busy.current = false;
       }
     }
-  }, [slug, lineEpoch, serverSort]);
+  }, [slug, lineEpoch, accountScope, serverSort]);
 
   const continueFiltered = async () => {
     const current = stateRef.current;
@@ -915,7 +917,7 @@ const TagPinChip = memo(function TagPinChip({ name, hotScore, pinned, board = fa
           event.stopPropagation();
           onTogglePin(name);
         }}
-        className={`ios-history-chip-remove z-[1] cursor-pointer opacity-0 pointer-events-none transition-opacity duration-150 group-hover/chip:opacity-100 group-hover/chip:pointer-events-auto group-focus-within/chip:opacity-100 group-focus-within/chip:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-2 focus-visible:outline-[var(--p-primary)] focus-visible:outline-offset-2 ${pinned ? "bg-primary text-on-primary border-transparent hover:opacity-90" : ""}`}
+        className={`ios-pin-corner-btn z-[1] cursor-pointer opacity-0 pointer-events-none transition-opacity duration-150 group-hover/chip:opacity-100 group-hover/chip:pointer-events-auto group-focus-within/chip:opacity-100 group-focus-within/chip:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-2 focus-visible:outline-[var(--p-primary)] focus-visible:outline-offset-2 ${pinned ? "bg-primary text-on-primary border-transparent hover:opacity-90" : ""}`}
       >
         {pinned ? <IPinF size={11} /> : <IPin size={11} />}
       </button>
@@ -928,6 +930,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const { push } = useNavigationActions();
   const toast = useToast();
   const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
+  const { accountScope } = useAccountScope();
   const { preferences, isTagPinned, togglePinnedTag } = useContentPreferences();
   const sourceId = activeSource?.id ?? "";
   // This source's pins plus legacy unscoped pins (still manageable here,
@@ -947,7 +950,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const [filterQuery, setFilterQuery] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const cacheKey = `${activeSource?.id ?? "default"}:${lineEpoch}`;
+  const cacheKey = `${activeSource?.id ?? "default"}@${activeSource?.version ?? ""}@${activeSource?.installedAt ?? 0}:${accountScope}:${lineEpoch}`;
   useEffect(() => { setFilterQuery(""); setPinEditing(false); }, [cacheKey]);
   const sourceReady = sourceStateStatus !== "loading";
   const [state, setState] = useState<{ key: string; groups: TagGroup[] | null; loading: boolean; error: string }>(() => {
@@ -1161,6 +1164,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
   const { push } = useNavigationActions();
   const toast = useToast();
   const { lineEpoch, capabilities, activeSource } = useSourceState();
+  const { accountScope } = useAccountScope();
   const { preferences, storageError, isTagBlocked, blockTags, unblockTag, blockReason, isTagPinned, togglePinnedTag } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
@@ -1233,6 +1237,21 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
   const visiblePosts = currentPosts ? posts : [];
   const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
 
+  const fetchTagVideos = useCallback(async (pageNum: number, pageSize: number) => {
+    const serverSort = hasListSortsRef.current ? orderSortRef.current : "";
+    try {
+      return serverSort
+        ? await api.tagVideos(tag, pageNum, pageSize, serverSort)
+        : await api.tagVideos(tag, pageNum, pageSize);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error ?? "");
+      if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED" || /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i.test(msg)) {
+        return api.search(name, pageNum, pageSize, "video");
+      }
+      throw error;
+    }
+  }, [tag, name]);
+
   const loadAllVideos = async () => {
     if (allVideosLoading.current) return;
     allVideosLoading.current = true;
@@ -1245,26 +1264,14 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     let all: VideoCard[] = [];
     let totalPages = 1;
     let requestedPages = 1;
-    const fetchTagVideos = async (pageNum: number, pageSize: number) => {
-      const serverSort = hasListSortsRef.current ? orderSortRef.current : "";
-      try {
-        return serverSort
-          ? await api.tagVideos(tag, pageNum, pageSize, serverSort)
-          : await api.tagVideos(tag, pageNum, pageSize);
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error ?? "");
-        if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED" || /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i.test(msg)) {
-          return api.search(name, pageNum, pageSize, "video");
-        }
-        throw error;
-      }
-    };
+    let completedPages = 0;
     try {
       const first = await fetchTagVideos(1, TAG_METRIC_PAGE_SIZE);
       if (sequence.current.video !== token) return;
       totalPages = Math.max(1, first?.pagination?.pages || 1);
       requestedPages = Math.min(totalPages, TAG_METRIC_MAX_PAGES);
       all = first?.items ?? [];
+      completedPages = 1;
       for (let start = 2; start <= requestedPages; start += 4) {
         const batch: Promise<Awaited<ReturnType<typeof api.tagVideos>>>[] = [];
         for (let p = start; p < Math.min(start + 4, requestedPages + 1); p += 1) {
@@ -1273,6 +1280,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
         const results = await Promise.all(batch);
         if (sequence.current.video !== token) return;
         for (const result of results) all.push(...(result?.items ?? []));
+        completedPages = start + batch.length - 1;
       }
       if (sequence.current.video !== token) return;
       const seen = new Set<string>();
@@ -1282,11 +1290,11 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
       });
       setVideos(unique);
       setLoadedVideoTag(tag);
-      setVideoPage(requestedPages);
+      setVideoPage(completedPages);
       setVideoPages(totalPages);
       setVideoTotal(first?.pagination?.total || unique.length);
       metricLoaded.current = true;
-      setAllVideosLoaded(true);
+      setAllVideosLoaded(completedPages >= totalPages);
     } catch (error) {
       if (sequence.current.video !== token) return;
       if (all.length) {
@@ -1296,7 +1304,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           return !seen.has(key) && !!seen.add(key);
         }));
         setLoadedVideoTag(tag);
-        setVideoPage(requestedPages);
+        setVideoPage(completedPages);
         setVideoPages(totalPages);
       }
       const message = error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry");
@@ -1305,6 +1313,38 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     } finally {
       if (sequence.current.video === token) {
         allVideosLoading.current = false;
+        busy.current.video = false;
+        setVideoLoading(false);
+      }
+    }
+  };
+
+  const continueFilteredVideos = async () => {
+    if (busy.current.video || videoPage >= videoPages) return;
+    busy.current.video = true;
+    const token = ++sequence.current.video;
+    setVideoLoading(true);
+    setVideoErr("");
+    try {
+      const next = videoPage + 1;
+      const data = await fetchTagVideos(next, TAG_METRIC_PAGE_SIZE);
+      if (sequence.current.video !== token) return;
+      const incoming = data?.items ?? [];
+      setVideos(previous => {
+        const seen = new Set(previous.map(cardIdentityKey));
+        return [...previous, ...incoming.filter(item => !seen.has(cardIdentityKey(item)) && !!seen.add(cardIdentityKey(item)))];
+      });
+      const pages = Math.max(1, data?.pagination?.pages || videoPages);
+      setVideoPage(next);
+      setVideoPages(pages);
+      setAllVideosLoaded(next >= pages);
+      setMetricVisible(count => count + 20);
+    } catch (error) {
+      if (sequence.current.video === token) {
+        setVideoErr(error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry"));
+      }
+    } finally {
+      if (sequence.current.video === token) {
         busy.current.video = false;
         setVideoLoading(false);
       }
@@ -1430,7 +1470,15 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     if (scrollContainer.current) scrollContainer.current.scrollTop = 0;
     setMetricVisible(20);
     setWorkStatus(value);
-    if (value !== "all" && !allVideosLoaded) void loadAllVideos();
+    if (value === "all" && !allVideosLoaded && metricSort === "default") {
+      // A partial filter snapshot uses 100/page; never resume it at 20/page.
+      allVideosLoading.current = false;
+      busy.current.video = false;
+      setVideos([]); setLoadedVideoTag(""); setVideoPage(0); setVideoPages(1); setVideoTotal(0);
+      void load("video", 1, true);
+    } else if (value !== "all" && !allVideosLoaded) {
+      void loadAllVideos();
+    }
   };
   useEffect(() => {
     sequence.current.video++; sequence.current.post++;
@@ -1448,7 +1496,7 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     if (capabilities.posts) void load("post", 1, true);
     else setLoadedPostTag(tag);
     return () => { sequence.current.video++; sequence.current.post++; busy.current.video = false; busy.current.post = false; };
-  }, [load, tag, lineEpoch, capabilities.posts, defaultOrderSort]);
+  }, [load, tag, lineEpoch, accountScope, activeSource?.id, activeSource?.version, activeSource?.installedAt, capabilities.posts, defaultOrderSort]);
   useEffect(() => { setVideoEmptyStreak(0); setPostEmptyStreak(0); }, [filtering, preferences.blockedTags, preferences.hideUntagged]);
   const videoAutoLoadPaused = filtering && videoEmptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
   const postAutoLoadPaused = filtering && postEmptyStreak >= AUTO_LOAD_EMPTY_PAGE_LIMIT;
@@ -1524,29 +1572,33 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
           {!tagBlocked && cannotAdd && <p role="status" className="mt-2 text-[12px] text-mut">{name.trim().length > MAX_TAG_LENGTH ? tr("discover.tagIsTooLongManageIt") : tr("discover.reachedTheTagLimit", MAX_BLOCKED_TAGS)}</p>}
           {storageError && <p role="alert" className="mt-2 text-[13px] text-danger">{storageError}</p>}
         </Surface>
-        {videoLoading && !visibleVideos.length && <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} className="mb-6" />}
-        {!visibleVideos.length && hasListSorts && !videoLoading && (currentVideos || Boolean(videoErr)) && (
-          <div className="mb-3 flex items-center gap-2">
-            <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
-              serverOptions={listSorts} serverValue={orderSort} onServerChange={changeOrderSort} />
-          </div>
-        )}
-        {videoErr && !visibleVideos.length && (
-          <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))}>
-            <ErrorRecoveryActions variant="surface" error={videoErr} onRetry={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} className="mt-3" />
-          </Empty>
-        )}
-        {visibleVideos.length > 0 && <section className="mb-6">
+        {(!videoLoading || videos.length > 0 || Boolean(videoErr)) && (currentVideos || Boolean(videoErr) || workStatus !== "all") && (
           <div className="mb-3 flex items-center gap-2">
             <TagStatusMenu total={videoTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
             <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort}
               serverOptions={hasListSorts ? listSorts : undefined} serverValue={orderSort} onServerChange={changeOrderSort} />
           </div>
+        )}
+        {videoLoading && !visibleVideos.length && <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} className="mb-6" />}
+        {videoErr && !visibleVideos.length && (
+          <Empty icon={<TagIcon size={26} />} title={tr("discover.failedToLoadVideos")} sub={videoErr} action={tr("common.retry")} onAction={() => void (localPaging ? loadAllVideos() : load("video", 1, true))}>
+            <ErrorRecoveryActions variant="surface" error={videoErr} onRetry={() => void (localPaging ? loadAllVideos() : load("video", 1, true))} className="mt-3" />
+          </Empty>
+        )}
+        {!videoLoading && !videoErr && !visibleVideos.length && workStatus !== "all" && visiblePosts.length > 0 && (
+          <div className="mb-6">
+            <Empty icon={<TagIcon size={26} />} title={tr("category.noContent")} action={tr("common.clearFilter")} onAction={() => changeWorkStatus("all")} />
+          </div>
+        )}
+        {visibleVideos.length > 0 && <section className="mb-6">
           <Masonry videos={visibleVideos} scopeKey={`tag-video:${tag}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${orderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push(buildCardOpenPage(v, visible, name))} />
         </section>}
         <div ref={videoSentinel} className="h-2" aria-hidden="true" />
         {videoErr && visibleVideos.length > 0 && <div role="status" className="flex flex-wrap items-center justify-center gap-2 py-2 text-[12px] text-mut"><span>{tr("discover.failedToLoadVideosWithValue", videoErr)}</span><Button onClick={() => void (localPaging ? loadAllVideos() : load("video", videoPage + 1))} className="px-3 text-primary">{tr("common.retry")}</Button></div>}
         {videoLoading && visibleVideos.length > 0 && <div className="flex justify-center py-3"><Loader className="w-6 h-6" /></div>}
+        {!videoLoading && !videoErr && videoPage < videoPages && (workStatus !== "all" || metricSort !== "default") && metricVisible >= sortedVideos.length && (
+          <Button variant="secondary" onClick={() => void continueFilteredVideos()} className="my-2 w-full text-[13px]">{tr("discover.loadMore", videos.length, videoTotal || videos.length)}</Button>
+        )}
         {metricSort === "default" && workStatus === "all" && !allVideosLoaded && !videoLoading && !videoErr && videoPage < videoPages && videoAutoLoadPaused && <Button variant="secondary" onClick={() => { setVideoEmptyStreak(0); void load("video", videoPage + 1); }} className="my-2 text-[13px]">{tr("discover.loadMoreVideos")}</Button>}
 
         {capabilities.posts && <>

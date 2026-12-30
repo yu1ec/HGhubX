@@ -10,7 +10,9 @@ use super::discovery::{
     DISCOVERY_UDP_PORT, DISCOVERY_V1_MAGIC,
 };
 use super::http::{post_lan_http_text, query_param, write_json, write_response, MAX_SYNC_BODY_BYTES};
-use super::sync::{sanitize_legacy_sync_data, TvSyncData};
+use super::sync::{
+    sanitize_danmaku_server, sanitize_legacy_sync_data, LanDanmakuServer, TvSyncData,
+};
 use super::{global_runtime, LanRuntime};
 use crate::source::commands::import_source_raw;
 use crate::source::manifest::{decode_package_input, semver_gt};
@@ -128,6 +130,26 @@ pub struct LanPushStatus {
     pub last_sync: Option<TvSyncEnvelope>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserDanmakuPushRequest {
+    #[serde(default)]
+    name: String,
+    url: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    allow_local_http: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserProxyPushRequest {
+    mode: String,
+    #[serde(default)]
+    url: String,
+}
+
 fn push_page_html(token: &str) -> String {
     format!(
         r#"<!doctype html>
@@ -139,12 +161,22 @@ fn push_page_html(token: &str) -> String {
 <style>
 *{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;background:#071218;color:#f3f6f8;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px}}
-.card{{width:100%;max-width:440px;background:#102029;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:18px}}
-.top{{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}}
+.card{{width:100%;max-width:460px;background:#102029;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:18px}}
+.top{{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}}
 h1{{margin:0;font-size:17px;font-weight:700}}
+.tabs{{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px;background:#0a1820;padding:4px;border-radius:10px}}
+.tab{{height:34px;border:0;border-radius:8px;background:transparent;color:#9cb3bf;font-size:13px;font-weight:600;cursor:pointer}}
+.tab.on{{background:#1c313d;color:#f3f6f8}}
+.pane[hidden]{{display:none}}
 .btn-s{{height:30px;padding:0 12px;border-radius:8px;border:0;background:#1c313d;color:#f3f6f8;font-size:12px;cursor:pointer}}
-textarea{{width:100%;height:120px;padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:#0a1820;color:#f3f6f8;font:13px/1.5 ui-monospace,monospace;resize:none;outline:none}}
-textarea:focus{{border-color:#26c6da}}
+textarea,input[type=text],input[type=url],input[type=password],select{{width:100%;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:#0a1820;color:#f3f6f8;font:13px/1.5 ui-monospace,monospace;outline:none}}
+textarea{{height:120px;resize:none}}
+textarea:focus,input:focus,select:focus{{border-color:#26c6da}}
+.fld{{margin-bottom:10px}}
+.fld label{{display:block;font-size:12px;color:#9cb3bf;margin:0 0 5px}}
+.chk{{display:flex;align-items:center;gap:8px;font-size:13px;color:#c7d8e0;margin:8px 0 4px;cursor:pointer}}
+.chk input{{width:16px;height:16px;accent-color:#26c6da}}
+.hint{{font-size:12px;color:#8aa2ae;margin:6px 0 0;line-height:1.45}}
 .go{{margin-top:12px;width:100%;height:42px;border-radius:10px;border:0;background:linear-gradient(135deg,#26c6da,#00acc1);color:#041218;font-size:15px;font-weight:700;cursor:pointer}}
 .go:disabled{{opacity:.5}}
 #msg{{margin:10px 0 0;font-size:13px;min-height:18px;word-break:break-word}}
@@ -158,23 +190,56 @@ textarea:focus{{border-color:#26c6da}}
     <button id="fb" class="btn-s" type="button" onclick="document.getElementById('f').click()">File</button>
     <input id="f" type="file" accept=".json,.hgsrc,.txt" hidden>
   </div>
-  <textarea id="t" placeholder="URL / hghubx-src:// code / JSON" autofocus></textarea>
-  <button id="go" class="go" type="button">Push</button>
+  <div class="tabs" role="tablist">
+    <button id="tab-src" class="tab on" type="button" role="tab" aria-selected="true">Source</button>
+    <button id="tab-dm" class="tab" type="button" role="tab" aria-selected="false">Danmaku</button>
+    <button id="tab-px" class="tab" type="button" role="tab" aria-selected="false">Proxy</button>
+  </div>
+  <div id="pane-src" class="pane">
+    <textarea id="t" placeholder="URL / hghubx-src:// code / JSON" autofocus></textarea>
+    <button id="go-src" class="go" type="button">Push</button>
+  </div>
+  <div id="pane-dm" class="pane" hidden>
+    <div class="fld"><label id="l-dm-name" for="dm-name">Name</label><input id="dm-name" type="text" autocomplete="off"></div>
+    <div class="fld"><label id="l-dm-url" for="dm-url">Server URL</label><input id="dm-url" type="url" placeholder="https://danmu.example.com/token" autocomplete="off"></div>
+    <div class="fld"><label id="l-dm-tok" for="dm-tok">Token (optional)</label><input id="dm-tok" type="text" autocomplete="off"></div>
+    <label class="chk"><input id="dm-http" type="checkbox"><span id="l-dm-http">Allow LAN / plain HTTP</span></label>
+    <button id="go-dm" class="go" type="button">Push</button>
+  </div>
+  <div id="pane-px" class="pane" hidden>
+    <div class="fld"><label id="l-px-mode" for="px-mode">Mode</label><select id="px-mode"><option value="custom" id="o-px-custom">Custom</option><option value="system" id="o-px-sys">System</option><option value="off" id="o-px-off">Direct</option></select></div>
+    <div class="fld" id="px-url-wrap"><label id="l-px-url" for="px-url">Proxy URL</label><input id="px-url" type="url" placeholder="http://192.168.1.2:7890" autocomplete="off"><p class="hint" id="px-hint">Supports http / https / socks5. Avoid 127.0.0.1 for TV.</p></div>
+    <button id="go-px" class="go" type="button">Push</button>
+  </div>
   <p id="msg"></p>
 </div>
 <script>
 const I={{
-  'zh-CN':{{file:'文件',ph:'链接 / hghubx-src:// 口令 / JSON',go:'推送',ing:'推送中…',ok:'已导入 ',fail:'失败',
-    e:{{'error.lanEmptyContent':'内容为空','error.lanBodyTooLarge':'内容超过 2 MB','error.sourceSizeLimitExceeded':'视频源体积超出限制（最大 2 MB）','error.sourceInputEmpty':'请输入视频源口令、JSON 内容或 HTTPS 链接','error.sourceUnrecognizedFormat':'无法识别的视频源格式','error.sourceShareCodeInvalidBase64':'分享口令编码无效','error.sourceShareCodeDecompressFailed':'分享口令解压失败，请确认复制完整','error.sourceSubscriptionNotSupportedDirect':'这是订阅清单，请在手机/电脑端导入后再同步到电视','SOURCE_IMPORT_HTML_PAGE':'该链接返回的是网页而非视频源文件'}}}},
-  'zh-TW':{{file:'檔案',ph:'連結 / hghubx-src:// 口令 / JSON',go:'推送',ing:'推送中…',ok:'已匯入 ',fail:'失敗',
-    e:{{'error.lanEmptyContent':'內容為空','error.lanBodyTooLarge':'內容超過 2 MB','error.sourceSizeLimitExceeded':'影片來源大小超出限制（最大 2 MB）','error.sourceInputEmpty':'請輸入影片來源口令、JSON 內容或 HTTPS 連結','error.sourceUnrecognizedFormat':'無法識別的影片來源格式','error.sourceShareCodeInvalidBase64':'分享口令編碼無效','error.sourceShareCodeDecompressFailed':'分享口令解壓失敗，請確認複製完整','error.sourceSubscriptionNotSupportedDirect':'這是訂閱清單，請在手機/電腦端匯入後再同步到電視','SOURCE_IMPORT_HTML_PAGE':'該連結回傳的是網頁而非影片來源檔案'}}}},
-  en:{{file:'File',ph:'URL / hghubx-src:// code / JSON',go:'Push',ing:'Pushing…',ok:'Imported ',fail:'Failed',
-    e:{{'error.lanEmptyContent':'Content is empty','error.lanBodyTooLarge':'Payload exceeds 2 MB','error.sourceSizeLimitExceeded':'Source size exceeds limit (max 2 MB)','error.sourceInputEmpty':'Enter a source code, JSON, or HTTPS URL','error.sourceUnrecognizedFormat':'Unrecognized source format','error.sourceShareCodeInvalidBase64':'Invalid share code encoding','error.sourceShareCodeDecompressFailed':'Failed to decompress share code','error.sourceSubscriptionNotSupportedDirect':'Subscription lists cannot be imported directly here; import on mobile/desktop first','SOURCE_IMPORT_HTML_PAGE':'URL returned a web page instead of a source file'}}}}
+  'zh-CN':{{file:'文件',tabSrc:'视频源',tabDm:'弹幕',tabPx:'代理',ph:'链接 / hghubx-src:// 口令 / JSON',go:'推送',ing:'推送中…',ok:'已导入 ',dmOk:'已推送弹幕服务器：',pxOk:'已更新代理配置',fail:'失败',
+    dmName:'名称（可选）',dmUrl:'服务器地址',dmTok:'访问密钥（可选）',dmHttp:'允许局域网 / 明文 HTTP',
+    pxMode:'代理模式',pxCustom:'自定义代理',pxSys:'跟随系统代理',pxOff:'直连（不使用代理）',pxUrl:'代理地址',pxHint:'支持 http / https / socks5，推送给电视时请填局域网 IP 而非 127.0.0.1',
+    e:{{'error.lanEmptyContent':'内容为空','error.lanBodyTooLarge':'内容超过限制','error.sourceSizeLimitExceeded':'视频源体积超出限制（最大 2 MB）','error.sourceInputEmpty':'请输入视频源口令、JSON 内容或 HTTPS 链接','error.sourceUnrecognizedFormat':'无法识别的视频源格式','error.sourceShareCodeInvalidBase64':'分享口令编码无效','error.sourceShareCodeDecompressFailed':'分享口令解压失败，请确认复制完整','error.sourceSubscriptionNotSupportedDirect':'这是订阅清单，请在手机/电脑端导入后再同步到电视','SOURCE_IMPORT_HTML_PAGE':'该链接返回的是网页而非视频源文件','error.danmakuInvalidServerUrl':'弹幕服务器地址无效','error.danmakuInvalidToken':'弹幕访问密钥包含非法字符','SEC_POLICY_HTTPS_ONLY':'HTTP 地址需先勾选「允许局域网 / 明文 HTTP」','error.proxyAddressRequired':'请输入代理地址','error.proxyAddressFormatInvalid':'代理地址格式无效','error.proxySchemeUnsupported':'不支持的代理协议','error.proxyModeInvalid':'无效的代理模式'}}}},
+  'zh-TW':{{file:'檔案',tabSrc:'影片來源',tabDm:'彈幕',tabPx:'代理',ph:'連結 / hghubx-src:// 口令 / JSON',go:'推送',ing:'推送中…',ok:'已匯入 ',dmOk:'已推送彈幕伺服器：',pxOk:'已更新代理設定',fail:'失敗',
+    dmName:'名稱（選填）',dmUrl:'伺服器網址',dmTok:'存取金鑰（選填）',dmHttp:'允許區域網路 / 明文 HTTP',
+    pxMode:'代理模式',pxCustom:'自訂代理',pxSys:'跟隨系統代理',pxOff:'直連（不使用代理）',pxUrl:'代理網址',pxHint:'支援 http / https / socks5，推送給電視時請填區網 IP 而非 127.0.0.1',
+    e:{{'error.lanEmptyContent':'內容為空','error.lanBodyTooLarge':'內容超過限制','error.sourceSizeLimitExceeded':'影片來源大小超出限制（最大 2 MB）','error.sourceInputEmpty':'請輸入影片來源口令、JSON 內容或 HTTPS 連結','error.sourceUnrecognizedFormat':'無法識別的影片來源格式','error.sourceShareCodeInvalidBase64':'分享口令編碼無效','error.sourceShareCodeDecompressFailed':'分享口令解壓失敗，請確認複製完整','error.sourceSubscriptionNotSupportedDirect':'這是訂閱清單，請在手機/電腦端匯入後再同步到電視','SOURCE_IMPORT_HTML_PAGE':'該連結回傳的是網頁而非影片來源檔案','error.danmakuInvalidServerUrl':'彈幕伺服器網址無效','error.danmakuInvalidToken':'彈幕存取金鑰包含非法字元','SEC_POLICY_HTTPS_ONLY':'HTTP 網址需先勾選「允許區域網路 / 明文 HTTP」','error.proxyAddressRequired':'請輸入代理網址','error.proxyAddressFormatInvalid':'代理網址格式無效','error.proxySchemeUnsupported':'不支援的代理協定','error.proxyModeInvalid':'無效的代理模式'}}}},
+  en:{{file:'File',tabSrc:'Source',tabDm:'Danmaku',tabPx:'Proxy',ph:'URL / hghubx-src:// code / JSON',go:'Push',ing:'Pushing…',ok:'Imported ',dmOk:'Danmaku server pushed: ',pxOk:'Proxy settings updated',fail:'Failed',
+    dmName:'Name (optional)',dmUrl:'Server URL',dmTok:'Token (optional)',dmHttp:'Allow LAN / plain HTTP',
+    pxMode:'Proxy mode',pxCustom:'Custom proxy',pxSys:'System proxy',pxOff:'Direct',pxUrl:'Proxy URL',pxHint:'Supports http / https / socks5. Use a LAN IP instead of 127.0.0.1 for TV.',
+    e:{{'error.lanEmptyContent':'Content is empty','error.lanBodyTooLarge':'Payload exceeds limit','error.sourceSizeLimitExceeded':'Source size exceeds limit (max 2 MB)','error.sourceInputEmpty':'Enter a source code, JSON, or HTTPS URL','error.sourceUnrecognizedFormat':'Unrecognized source format','error.sourceShareCodeInvalidBase64':'Invalid share code encoding','error.sourceShareCodeDecompressFailed':'Failed to decompress share code','error.sourceSubscriptionNotSupportedDirect':'Subscription lists cannot be imported directly here; import on mobile/desktop first','SOURCE_IMPORT_HTML_PAGE':'URL returned a web page instead of a source file','error.danmakuInvalidServerUrl':'Invalid danmaku server URL','error.danmakuInvalidToken':'Invalid danmaku token','SEC_POLICY_HTTPS_ONLY':'Enable "Allow LAN / plain HTTP" for http:// URLs','error.proxyAddressRequired':'Proxy URL is required','error.proxyAddressFormatInvalid':'Invalid proxy URL format','error.proxySchemeUnsupported':'Unsupported proxy scheme','error.proxyModeInvalid':'Invalid proxy mode'}}}}
 }};
 const rl=(navigator.language||'en').toLowerCase(),lg=/^zh-(?:tw|hk|mo|hant)/.test(rl)?'zh-TW':rl.startsWith('zh')?'zh-CN':'en',L=I[lg];
 document.documentElement.lang=lg;
-const tok={token_json},fb=document.getElementById('fb'),t=document.getElementById('t'),go=document.getElementById('go'),msg=document.getElementById('msg');
-fb.textContent=L.file;t.placeholder=L.ph;go.textContent=L.go;
+const tok={token_json},$=id=>document.getElementById(id),fb=$('fb'),t=$('t'),msg=$('msg');
+fb.textContent=L.file;t.placeholder=L.ph;
+$('tab-src').textContent=L.tabSrc;$('tab-dm').textContent=L.tabDm;$('tab-px').textContent=L.tabPx;
+$('go-src').textContent=L.go;$('go-dm').textContent=L.go;$('go-px').textContent=L.go;
+$('l-dm-name').textContent=L.dmName;$('l-dm-url').textContent=L.dmUrl;$('l-dm-tok').textContent=L.dmTok;$('l-dm-http').textContent=L.dmHttp;
+$('l-px-mode').textContent=L.pxMode;$('o-px-custom').textContent=L.pxCustom;$('o-px-sys').textContent=L.pxSys;$('o-px-off').textContent=L.pxOff;$('l-px-url').textContent=L.pxUrl;$('px-hint').textContent=L.pxHint;
+const tabs=[['src','tab-src','pane-src'],['dm','tab-dm','pane-dm'],['px','tab-px','pane-px']];
+function setTab(k){{msg.className='';msg.textContent='';fb.hidden=k!=='src';tabs.forEach(([id,tb,pn])=>{{const on=id===k;$(tb).classList.toggle('on',on);$(tb).setAttribute('aria-selected',on?'true':'false');$(pn).hidden=!on;}});}}
+tabs.forEach(([id,tb])=>{{$(tb).onclick=()=>setTab(id);}});
+$('px-mode').onchange=()=>{{$('px-url-wrap').hidden=$('px-mode').value!=='custom';}};
 const hasOwn=Object.prototype.hasOwnProperty;
 function fe(s){{
   if(!s)return L.fail;
@@ -184,17 +249,39 @@ function fe(s){{
   if(/^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/.test(s))return L.fail+' ('+s+')';
   return s;
 }}
-document.getElementById('f').onchange=async e=>{{const f=e.target.files[0];if(f)t.value=(await f.text()).trim();e.target.value='';}};
-go.onclick=async()=>{{
+$('f').onchange=async e=>{{const f=e.target.files[0];if(f)t.value=(await f.text()).trim();e.target.value='';}};
+$('go-src').onclick=async()=>{{
   const v=t.value.trim();if(!v)return;
-  go.disabled=true;msg.className='';msg.textContent=L.ing;
+  $('go-src').disabled=true;msg.className='';msg.textContent=L.ing;
   try{{
     const r=await fetch('/push?t='+encodeURIComponent(tok),{{method:'POST',headers:{{'Content-Type':'text/plain;charset=utf-8'}},body:v}});
     const d=await r.json();
     if(d.ok){{msg.className='ok';msg.textContent=L.ok+d.name+' v'+d.version;t.value='';}}
     else{{msg.className='err';msg.textContent=fe(d.error);}}
   }}catch(e){{msg.className='err';msg.textContent=String(e);}}
-  finally{{go.disabled=false;}}
+  finally{{$('go-src').disabled=false;}}
+}};
+$('go-dm').onclick=async()=>{{
+  const url=$('dm-url').value.trim();if(!url)return;
+  $('go-dm').disabled=true;msg.className='';msg.textContent=L.ing;
+  try{{
+    const r=await fetch('/push/danmaku?t='+encodeURIComponent(tok),{{method:'POST',headers:{{'Content-Type':'application/json;charset=utf-8'}},body:JSON.stringify({{name:$('dm-name').value.trim(),url,token:$('dm-tok').value.trim()||null,allowLocalHttp:$('dm-http').checked}})}});
+    const d=await r.json();
+    if(d.ok){{msg.className='ok';msg.textContent=L.dmOk+(d.name||url);$('dm-name').value='';$('dm-url').value='';$('dm-tok').value='';}}
+    else{{msg.className='err';msg.textContent=fe(d.error);}}
+  }}catch(e){{msg.className='err';msg.textContent=String(e);}}
+  finally{{$('go-dm').disabled=false;}}
+}};
+$('go-px').onclick=async()=>{{
+  const mode=$('px-mode').value,url=mode==='custom'?$('px-url').value.trim():'';
+  $('go-px').disabled=true;msg.className='';msg.textContent=L.ing;
+  try{{
+    const r=await fetch('/push/proxy?t='+encodeURIComponent(tok),{{method:'POST',headers:{{'Content-Type':'application/json;charset=utf-8'}},body:JSON.stringify({{mode,url}})}});
+    const d=await r.json();
+    if(d.ok){{msg.className='ok';msg.textContent=L.pxOk;}}
+    else{{msg.className='err';msg.textContent=fe(d.error);}}
+  }}catch(e){{msg.className='err';msg.textContent=String(e);}}
+  finally{{$('go-px').disabled=false;}}
 }};
 </script>
 </body>
@@ -382,6 +469,108 @@ pub(crate) async fn handle_legacy_route(
                         }),
                     )
                     .await;
+                }
+                Err(err) => {
+                    write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": err })).await;
+                }
+            }
+        }
+        ("POST", "/push/danmaku") => {
+            if !verify_legacy_token(runtime, target) {
+                write_response(stream, "403 Forbidden", "text/plain; charset=utf-8", b"Forbidden").await;
+                return;
+            }
+            if body.len() > 8 * 1024 {
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanBodyTooLarge") }),
+                )
+                .await;
+                return;
+            }
+            let req: BrowserDanmakuPushRequest = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(_) => {
+                    write_json(
+                        stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": crate::i18n_err::key("error.lanRequestFormatInvalid") }),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let candidate = LanDanmakuServer {
+                id: String::new(),
+                name: req.name,
+                url: req.url,
+                token: req.token,
+                allow_local_http: req.allow_local_http,
+                enabled: true,
+            };
+            match sanitize_danmaku_server(&candidate, 1) {
+                Ok(clean) => {
+                    let name = clean.name.clone();
+                    runtime.emit_json("hg:lan-danmaku-pushed", &clean);
+                    write_json(stream, "200 OK", &json!({ "ok": true, "name": name })).await;
+                }
+                Err(err) => {
+                    write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": err })).await;
+                }
+            }
+        }
+        ("POST", "/push/proxy") => {
+            if !verify_legacy_token(runtime, target) {
+                write_response(stream, "403 Forbidden", "text/plain; charset=utf-8", b"Forbidden").await;
+                return;
+            }
+            if body.len() > 4 * 1024 {
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": crate::i18n_err::key("error.lanBodyTooLarge") }),
+                )
+                .await;
+                return;
+            }
+            let req: BrowserProxyPushRequest = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(_) => {
+                    write_json(
+                        stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": crate::i18n_err::key("error.lanRequestFormatInvalid") }),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let mode = req.mode.trim().to_string();
+            let url = req.url.trim().to_string();
+            let apply_res = tokio::task::spawn_blocking(move || crate::proxy::set(&mode, &url))
+                .await
+                .map_err(|_| crate::i18n_err::key("error.proxySaveFailedKeptPrevious"))
+                .and_then(|r| r);
+            match apply_res {
+                Ok(_) => {
+                    if runtime.apply_global_side_effects {
+                        crate::net::refresh_client();
+                        crate::source::browser_fetch::clear_all(None);
+                        let _ = tokio::task::spawn_blocking(
+                            crate::source::clearance::clear_cf_clearance_all,
+                        )
+                        .await;
+                    }
+                    let state = tokio::task::spawn_blocking(crate::net::proxy_state)
+                        .await
+                        .unwrap_or_else(|_| json!({ "mode": crate::proxy::mode().as_str() }));
+                    let evt = json!({
+                        "mode": state.get("mode").and_then(Value::as_str).unwrap_or("system"),
+                        "effective": state.get("effective").and_then(Value::as_str).unwrap_or(""),
+                    });
+                    runtime.emit_json("hg:lan-proxy-pushed", &evt);
+                    write_json(stream, "200 OK", &json!({ "ok": true, "mode": evt["mode"] })).await;
                 }
                 Err(err) => {
                     write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": err })).await;

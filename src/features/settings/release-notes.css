@@ -17,7 +17,7 @@
 }
 .release-notes:focus-visible { outline:3px solid var(--p-primary); outline-offset:2px; }
 .release-notes > * + * { margin-top:.5em; }
-.release-notes-heading { font-weight:700; line-height:1.35; }
+.release-notes-heading { font-weight:var(--hg-fw-700, 700); line-height:1.35; }
 .release-notes h3 { font-size:18px; }
 .release-notes h4 { font-size:16px; }
 .release-notes > .release-notes-heading:not(:first-child) { margin-top:.9em; }
@@ -26,7 +26,7 @@
 .release-notes ul { list-style-type:disc; }
 .release-notes li ul { list-style-type:circle; }
 .release-notes li + li,.release-notes li > * + * { margin-top:.35em; }
-.release-notes strong { font-weight:700; }
+.release-notes strong { font-weight:var(--hg-fw-700, 700); }
 .release-notes code {
   padding:.08em .28em;
   border-radius:4px;

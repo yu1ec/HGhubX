@@ -1,4 +1,5 @@
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { isHorizontalScrollStrip } from "../../shared/ui/hooks/useTabSwipe";
 import type { FeedPanel } from "./useFeedViewport";
 
 const TAB_SWIPE_DISTANCE = 56;
@@ -16,10 +17,10 @@ function inspectSwipeScrollers(target: Element, boundary: HTMLElement): { horizo
   while (node && node !== boundary.parentElement) {
     if (node instanceof HTMLElement) {
       const cls = node.classList;
-      const hasXClass = cls.contains("scroll-x") || cls.contains("ios-shelf-rail") || cls.contains("current-video-tags");
+      const hasXClass = isHorizontalScrollStrip(node);
       const hasYClass = cls.contains("scroll-y");
       if (hasXClass) {
-        if (node.scrollWidth > node.clientWidth + 1) return { horizontal: node, vertical };
+        return { horizontal: node, vertical };
       }
       if (!vertical && hasYClass) {
         if (node.scrollHeight > node.clientHeight + 1) vertical = node;
@@ -87,8 +88,9 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
 
   useEffect(() => () => window.clearTimeout(suppressTimer.current), []);
 
-  const canStart = (target: Element, area: HTMLElement) => {
-    if (target.closest("input, textarea, select, [data-panel-swipe-ignore]")) return null;
+  const canStart = (target: EventTarget | null, area: HTMLElement) => {
+    if (!(target instanceof Element)) return null;
+    if (target.closest("input, textarea, select, [data-panel-swipe-ignore], [data-tab-swipe-ignore]")) return null;
     const { horizontal, vertical } = inspectSwipeScrollers(target, area);
     if (horizontal) return null;
     const isRotated = propsRef.current.rotated || Boolean(area.closest(".fs-landscape"));
@@ -118,7 +120,7 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     clearClickSuppression();
     if (e.pointerType === "touch" || !e.isPrimary || e.button !== 0) return;
-    const start = canStart(e.target as Element, e.currentTarget);
+    const start = canStart(e.target, e.currentTarget);
     if (!start) return;
     pointerStart.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, atTop: start.atTop, isRotated: start.isRotated };
   };
@@ -160,7 +162,7 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
         return;
       }
       const touch = event.touches[0];
-      const start = canStart(event.target as Element, area);
+      const start = canStart(event.target, area);
       if (!start) {
         touchStart.current = null;
         detachMove();

@@ -157,7 +157,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const toast = useToast();
   const { lineEpoch, activeSource } = useSourceState();
   const { push } = useNavigationActions();
-  const { accountScope } = useAccountScope();
+  const { accountScope, sessionReady } = useAccountScope();
   const { theater } = usePlaybackChrome();
   const sourceId = activeSource?.id ?? "";
   const sourceRev = activeSource ? `${activeSource.version}@${activeSource.installedAt}` : "";
@@ -167,9 +167,11 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const pinnedTags = useMemo(() => pinnedTagNamesForSource(preferences, sourceId), [preferences, sourceId]);
   const pinnedKey = useMemo(() => [...pinnedTags].sort().join("\0"), [pinnedTags]);
   const feedScope = `${accountScope}:${lineEpoch}:${pinnedKey}`;
-  const userKey = accountScope.startsWith("user:") ? accountScope.split(":").slice(0, 2).join(":") : "guest";
+  const lastAccountColon = accountScope.lastIndexOf(":");
+  const rawUserKey = lastAccountColon > 0 ? accountScope.slice(0, lastAccountColon) : accountScope;
+  const userKey = rawUserKey === "guest" || rawUserKey.startsWith("guest:") ? "guest" : rawUserKey;
   const snapshotKey = sourceId ? `${sourceId}@${sourceRev}:${userKey}:${pinnedKey}` : "";
-  const [initialSnap] = useState(() => (snapshotKey ? readHomeSnapshot(snapshotKey) : null));
+  const [initialSnap] = useState(() => (sessionReady && snapshotKey ? readHomeSnapshot(snapshotKey) : null));
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [excluded, setExcluded] = useState<{ revision: number; epoch: number; ids: number[] }>({ revision, epoch: lineEpoch, ids: [] });
   const autoFill = useRef(1);
@@ -205,6 +207,7 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   /* 翻页失败退避：失败后 5 秒内不再因滚动触发重试，连续失败只提示一次 */
   const retryAt = useRef(0);
   const failStreak = useRef(0);
+  const mountLineEpochRef = useRef(lineEpoch);
   const lineEpochRef = useRef(lineEpoch);
   lineEpochRef.current = lineEpoch;
   const accountScopeRef = useRef(accountScope);
@@ -433,13 +436,33 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
     return () => window.removeEventListener("hg:home-refresh", onRefresh);
   }, [load]);
 
+  useEffect(() => {
+    if (lineEpoch !== mountLineEpochRef.current && snapshotKeyRef.current) {
+      deleteHomeSnapshot(snapshotKeyRef.current);
+    }
+  }, [lineEpoch]);
+
   /* A never-visited/hidden home does no new work. New-line/pin retries resume on return.
      Loaded pages and an already mounted player remain intact across navigation. */
   useEffect(() => {
-    if (!active || items.length || loadingRef.current || attemptedScope.current === feedScope) return;
+    if (!active || !sessionReady || items.length || loadingRef.current || attemptedScope.current === feedScope) return;
+    if (snapshotKey && lineEpoch === mountLineEpochRef.current) {
+      const cached = readHomeSnapshot(snapshotKey);
+      if (cached && cached.items.length > 0) {
+        attemptedScope.current = feedScope;
+        feedDeckRef.current = [...cached.feedDeck];
+        feedVisitedRef.current = new Set(cached.feedVisited);
+        lastFeedFirstPageRef.current = cached.lastFirstPage;
+        itemsRef.current = cached.items;
+        setItems(cached.items);
+        setDone(cached.done);
+        setError("");
+        return;
+      }
+    }
     void loadFeed();
     void load(true);
-  }, [active, feedScope, items.length, load]);
+  }, [active, sessionReady, feedScope, snapshotKey, lineEpoch, items.length, load]);
   useEffect(() => { if (active && items.length) setFeedMounted(true); }, [active, items.length]);
 
   const ids = useMemo(() => {

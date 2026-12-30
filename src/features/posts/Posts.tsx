@@ -29,6 +29,7 @@ import { LanHandoffIcon } from "../settings/lan/lanIcons";
 import { buildPostsCacheScope, fetchCachedPostCategoryPage1 } from "./postsCache";
 
 const LanHandoffModal = lazy(() => import("../settings/LanHandoffModal"));
+const getPostItemKey = (post: Post) => post.id;
 
 /* ================= 帖子列表 ================= */
 function showPostCategory(category: PostCategory) {
@@ -44,6 +45,9 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
   const sourceRev = activeSource ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : "";
   const postsCacheScope = buildPostsCacheScope(sourceRev, accountScope, lineEpoch);
   const handleOpenPost = useCallback((id: number) => push({ kind: "post", id }), [push]);
+  const renderPostCard = useCallback((p: Post) => (
+    <MediaCard itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
+  ), [handleOpenPost]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [searching, setSearching] = useState(false);
@@ -118,6 +122,16 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
     },
   });
 
+  const renderPostsGrid = useCallback((visible: Post[]) => (
+    <VirtualMediaGrid
+      items={visible}
+      wide={wide}
+      scopeKey={`posts:${selectedRoute}`}
+      getKey={getPostItemKey}
+      renderItem={renderPostCard}
+    />
+  ), [wide, selectedRoute, renderPostCard]);
+
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
@@ -159,17 +173,7 @@ export function PostsPage({ onBack, wide }: { onBack: () => void; wide: boolean 
         ) : !categoriesReady ? (
           <Empty icon={<IFireF size={26} />} title={tr("posts.noPostCategoriesYet")} action={tr("common.refresh")} onAction={() => setCategoriesReload(n => n + 1)} />
         ) : items.length ? (
-          <FilteredContent items={items} scopeKey="posts">{visible => (
-          <VirtualMediaGrid
-            items={visible}
-            wide={wide}
-            scopeKey={`posts:${selectedRoute}`}
-            getKey={(p) => p.id}
-            renderItem={(p) => (
-              <MediaCard itemId={p.id} title={p.title} cover={p.cover} coverFallbacks={p.cover_fallbacks} coverRole="post" subtitle={tr("common.views", fmt(p.hot))} onOpenId={handleOpenPost} />
-            )}
-          />
-          )}</FilteredContent>
+          <FilteredContent items={items} scopeKey="posts">{renderPostsGrid}</FilteredContent>
         ) : loading ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : err ? (
@@ -202,18 +206,19 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
   const toast = useToast();
   const { push } = useNavigationActions();
   const { muted, setMuted, volume } = usePlaybackAudio();
-  const { strictSecurity, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay, autoPip } = usePreferences();
+  const { strictSecurity, ambientGlow, balanceVolume, enhanceMode, enhanceStrength, backgroundPlay, autoPip, playbackRate, setPlaybackRate } = usePreferences();
   const { lineEpoch, activeSource, capabilities } = useSourceState();
   const sourceOrganization = useSourceOrganization();
   const { accountScope, user, isLiked, isFav, setLiked, setCollected, actionPending } = useAccount();
-  const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls);
+  const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls && !capabilities.playback.flv);
+  const preferFlv = Boolean(capabilities.playback.flv && !capabilities.playback.hls && !capabilities.playback.mp4);
   const pictureEnhancement = useMemo(
     () => ({ enabled: enhanceMode === "detail", strength: enhanceStrength }),
     [enhanceMode, enhanceStrength],
   );
   useEffect(() => {
-    if (active && !preferDirect) preloadHls();
-  }, [active, preferDirect]);
+    if (active && !preferDirect && !preferFlv) preloadHls();
+  }, [active, preferDirect, preferFlv]);
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [post, setPost] = useState<(Post & { content?: string; video_url?: string }) | null>(null);
@@ -403,7 +408,7 @@ export function PostDetail({ id, onBack, active = true }: { id: number; onBack: 
           <>
             <div data-post-media className={`post-detail-media relative w-full bg-black mx-auto ${isMobile ? "is-mobile" : "is-desktop"}`}>
               {play && src ? (
-                <Player src={src} preferDirect={preferDirect} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} backgroundPlay={backgroundPlay} autoPip={autoPip} controls muted={muted} volume={isMobile ? 1 : volume}
+                <Player src={src} preferDirect={preferDirect} preferFlv={preferFlv} scopeKey={id} poster={cover(currentPost.cover)} autoPlay active={active && !tagMenu && !modalCommentsOpen} backgroundPlay={backgroundPlay} autoPip={autoPip} controls muted={muted} volume={isMobile ? 1 : volume} rate={playbackRate} onRateChange={setPlaybackRate}
                   ambientGlow={ambientGlow} pictureEnhancement={pictureEnhancement} balanceVolume={balanceVolume}
                   mediaMeta={{
                     title: currentPost.title,

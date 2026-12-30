@@ -193,10 +193,10 @@ async function speedMenuKeyboardChecks(page, paused) {
   await page.keyboard.press("End");
   await assertFocus('.player-speed-menu button:last-of-type');
   await page.keyboard.press("ArrowUp");
-  assert.equal(await page.locator(":focus").innerText(), "2x");
+  assert.equal(await page.locator(":focus").innerText(), "4x");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Space");
-  await assertSelection(3);
+  await assertSelection(5);
 
   await open("Enter");
   await page.keyboard.press("Home");

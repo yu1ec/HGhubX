@@ -104,10 +104,17 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("hg:profile-reset")));
   await page.waitForFunction(() => document.querySelector("[data-favorite-filter-trigger]")?.getAttribute("aria-pressed") === "false");
   await page.evaluate(() => { window.__VIDEO_CALLS__ = []; });
+  const morphBack = page.locator(".hg-tabbar .ios-mobile-morph-back");
   for (const nav of [homeNav, categoryNav, searchNav]) {
     await nav.click();
     await page.waitForTimeout(250);
-    await profileNav.click();
+    if (nav === searchNav) {
+      await morphBack.waitFor();
+      assert.equal(await morphBack.getAttribute("aria-label"), "返回我的");
+      await morphBack.click();
+    } else {
+      await profileNav.click();
+    }
     await page.waitForFunction(() => document.querySelector('[data-tab-pane="profile"]')?.getAttribute("aria-hidden") === "false");
     await page.waitForTimeout(500);
     assert.equal(await page.evaluate(() => window.__VIDEO_CALLS__.length), 0,

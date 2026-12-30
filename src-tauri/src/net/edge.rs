@@ -80,11 +80,9 @@ pub(crate) fn edge_redirect_target(
 }
 
 /// 拉原始字节（分片 / 嵌套子清单），非清单二进制分片请求 `Accept-Encoding: identity`。
-pub async fn fetch_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String> {
+pub async fn fetch_bytes(url: &str) -> Result<(String, Option<String>, Vec<u8>), String> {
     let resume = !crate::media_range::looks_like_playlist_url(url);
-    fetch_bytes_inner(url, false, resume, resume)
-        .await
-        .map(|(_, ctype, bytes)| (ctype, bytes))
+    fetch_bytes_inner(url, false, resume, resume).await
 }
 
 /// 拉封面图片字节（按激活源声明的受限 `media.imageHeaders` 附加防盗链头，请求 `identity` 避免无效解压）。

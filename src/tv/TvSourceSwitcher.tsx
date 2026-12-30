@@ -21,14 +21,16 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
   onManage: () => void;
 }) {
   const { sourceState } = useTvSource();
-  const initialState = sourceState && sourceState !== "unsupported" ? sourceState : null;
-  const [state, setState] = useState<SourceStateSnapshot | null>(initialState);
+  const providerSnapshot = sourceState && sourceState !== "unsupported" ? sourceState : null;
+  const hasHydratedSources = Boolean(providerSnapshot && providerSnapshot.sources.length > 0);
+  const [fallbackState, setFallbackState] = useState<SourceStateSnapshot | null>(providerSnapshot);
+  const state = providerSnapshot && providerSnapshot.sources.length > 0 ? providerSnapshot : fallbackState;
   const [organization, setOrganization] = useState<SourceOrganization>(() => {
     try { return readSourceOrganization(); } catch { return EMPTY_ORGANIZATION; }
   });
   const [recentIds, setRecentIds] = useState<string[]>(() => readRecentSourceIds());
   const [showArchived, setShowArchived] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasHydratedSources);
   const [retryTick, setRetryTick] = useState(0);
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
@@ -43,7 +45,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
       try {
         const next = await api.sourceState();
         if (!alive) return;
-        setState(prev => mergeSourceCatalogSnapshot(prev, next));
+        setFallbackState(prev => mergeSourceCatalogSnapshot(prev, next));
         if (showError) setError("");
       } catch (e) {
         if (alive && showError) {
@@ -56,7 +58,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
     const onSourceChanged = (event: Event) => {
       const snapshot = extractSourceChangedSnapshot(event);
       if (snapshot) {
-        setState(snapshot);
+        setFallbackState(snapshot);
         setLoading(false);
         setError("");
         return;
@@ -75,8 +77,12 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
     };
     refreshOrg();
     refreshRecent();
-    void load(true);
-    const onCatalogChanged = (event: Event) => setState(prev => applySourceCatalogChange(prev, event));
+    if (retryTick > 0 || !hasHydratedSources) {
+      void load(true);
+    } else {
+      setLoading(false);
+    }
+    const onCatalogChanged = (event: Event) => setFallbackState(prev => applySourceCatalogChange(prev, event));
     window.addEventListener("hg:source-changed", onSourceChanged);
     window.addEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
     window.addEventListener("hg:source-org-changed", refreshOrg);
@@ -87,10 +93,10 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
       window.removeEventListener("hg:source-changed", onSourceChanged);
       window.removeEventListener(SOURCE_CATALOG_CHANGED_EVENT, onCatalogChanged);
       window.removeEventListener("hg:source-org-changed", refreshOrg);
-      window.removeEventListener(RECENT_SOURCES_CHANGED_EVENT, refreshRecent);
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener(RECENT_SOURCES_CHANGED_EVENT, refreshRecent);
     };
-  }, [retryTick]);
+  }, [retryTick, hasHydratedSources]);
 
   const sources = state?.sources ?? [];
   const archivedCount = useMemo(
@@ -126,7 +132,7 @@ export default function TvSourceSwitcher({ onClose, onManage }: {
     setError("");
     try {
       const next = await api.sourceActivate(id);
-      setState(next);
+      setFallbackState(next);
       notifySourceChanged(next);
       onClose();
     } catch (e) {

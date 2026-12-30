@@ -1,3 +1,4 @@
+import { SourceGroupPicker, assignImportGroups, EMPTY_GROUP_SELECTION } from "../../features/settings/SourceGroupPicker";
 import { lazy, Suspense, useId, useRef, useState } from "react";
 import {
   api, isMobile,
@@ -36,6 +37,7 @@ export default function SourceOnboarding({
   const toast = useToast();
   const sourceOrganization = useSourceOrganization();
   const updateDescription = useId();
+  const [groups, setGroups] = useState(EMPTY_GROUP_SELECTION);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -77,17 +79,19 @@ export default function SourceOnboarding({
           return;
         }
         if (!fromOverride) setDraft("");
+        const warning = assignImportGroups(res.imported.map(item => item.id), groups);
         toast(
-          res.failed.length > 0
+          warning || (res.failed.length > 0
             ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
-            : tr("app.importedVideoSources", res.imported.length),
-          res.failed.length > 0 ? "info" : "ok",
+            : tr("app.importedVideoSources", res.imported.length)),
+          warning || res.failed.length > 0 ? "info" : "ok",
         );
         notify();
         return;
       }
       if (!fromOverride) setDraft("");
-      toast(tr("common.importedV", res.summary.name, res.summary.version), "ok");
+      const warning = assignImportGroups([res.summary.id], groups);
+      toast(warning || tr("common.importedV", res.summary.name, res.summary.version), warning ? "info" : "ok");
       notify();
     } catch (e) {
       const formatted = formatSourceImportError(e);
@@ -117,11 +121,12 @@ export default function SourceOnboarding({
       }
       setSubscription(null);
       setDraft("");
+      const warning = assignImportGroups(res.imported.map(item => item.id), groups);
       toast(
-        res.failed.length > 0
+        warning || (res.failed.length > 0
           ? tr("app.importedVideoSourcesFailed", res.imported.length, res.failed.length)
-          : tr("app.importedVideoSources", res.imported.length),
-        res.failed.length > 0 ? "info" : "ok",
+          : tr("app.importedVideoSources", res.imported.length)),
+        warning || res.failed.length > 0 ? "info" : "ok",
       );
       notify();
     } catch (e) {
@@ -176,9 +181,9 @@ export default function SourceOnboarding({
     setError("");
     setErrorNetwork(false);
     try {
-      await api.sourceActivate(id);
+      const next = await api.sourceActivate(id);
       toast(tr("source.enabled", name), "ok");
-      notify();
+      notifySourceChanged(next);
     } catch (e) {
       setError(formatUserError(e, N_("common.failed")));
     } finally {
@@ -230,10 +235,16 @@ export default function SourceOnboarding({
             <div className="hg-onboarding-hero-icon rounded-(--r-md) bg-s2 flex items-center justify-center text-primary shrink-0">
               <ILink size={22} />
             </div>
-            <h1 className="text-[20px] font-bold text-on">{tr("common.importSource")}</h1>
+            <div className="min-w-0">
+              <h1 className="text-[20px] font-bold text-on">{tr("common.importSource")}</h1>
+              <p className="text-[12.5px] text-mut mt-0.5 leading-relaxed">{tr("source.onboardingHint")}</p>
+            </div>
           </div>
 
           <Surface className="rounded-(--r-lg) bg-s2 p-4 space-y-3">
+            {(state.sources.length > 0 || sourceOrganization.groups.length > 0) && (
+              <SourceGroupPicker value={groups} onChange={setGroups} disabled={busy} />
+            )}
             {subscription ? (
               <>
                 {error && <p role="alert" className="text-[12px] text-danger break-words">{error}</p>}
@@ -279,7 +290,7 @@ export default function SourceOnboarding({
                   placeholder={tr("source.importPlaceholder")}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  className="hg-onboarding-textarea w-full p-3 rounded-(--r-sm) bg-s3 text-[13px] text-on font-mono resize-none"
+                  className="hg-onboarding-textarea w-full p-3 rounded-(--r-sm) bg-s1 text-[13px] text-on font-mono resize-none"
                 />
                 {error && (
                   <div role="alert" className="text-[12px] text-danger break-words space-y-2">
@@ -299,8 +310,9 @@ export default function SourceOnboarding({
                 <LiveSourceTransferProgress kind="import" active={busy} />
                 <Button
                   disabled={busy || !draft.trim()}
+                  aria-busy={busy || undefined}
                   onClick={() => void doImport()}
-                  className="w-full min-h-11 rounded-(--r-ctl) brand-grad text-[14px] font-semibold text-on-primary pressable disabled:opacity-50"
+                  className="w-full min-h-11 rounded-(--r-ctl) brand-grad text-[14px] font-semibold pressable"
                 >
                   {busy ? (
                     <span className="inline-flex items-center justify-center gap-2">
@@ -313,12 +325,12 @@ export default function SourceOnboarding({
             )}
           </Surface>
 
-          <Surface className="rounded-(--r-lg) bg-s2 p-3.5 flex items-center justify-between gap-3">
+          <Surface className="rounded-(--r-lg) bg-s2 border border-[var(--ios-edge)] p-3.5 flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-on">{tr("source.tryOfflineDemoSource")}</div>
+              <div className="text-[13.5px] font-semibold text-on">{tr("source.tryOfflineDemoSource")}</div>
             </div>
             <Button
-              variant="secondary"
+              variant="primary"
               disabled={busy}
               onClick={() => void tryDemoOffline()}
               className={isMobile ? "shrink-0 min-h-11 px-3.5 py-2 rounded-(--r-ctl) text-[12.5px] font-medium pressable disabled:opacity-50" : "shrink-0 h-8 min-h-0 px-3.5 rounded-(--r-ctl) bg-s3 text-[12px] font-medium text-on pressable disabled:opacity-50"}
@@ -363,7 +375,11 @@ export default function SourceOnboarding({
               setLanTarget(raw);
               setLanOpen(true);
             }}
-            onSuccess={notify}
+            onSuccess={ids => {
+              const warning = assignImportGroups(ids ?? [], groups);
+              if (warning) toast(warning, "info");
+              notify();
+            }}
             onSubscription={(p) => { setError(""); setSubscription(p); }}
           />
         </Suspense>

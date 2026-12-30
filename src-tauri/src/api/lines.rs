@@ -137,14 +137,14 @@ pub async fn line_probe(urls: Vec<String>) -> Result<Value, String> {
 /// 旧 origin 不可信（如自定义线路）时清空会话，绝不把 token 带给新站点。
 #[tauri::command]
 pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
-    let selection = begin_line_selection()?;
+    let (selection, source_id) = (begin_line_selection()?, crate::source::active_source_id());
     crate::net::refresh_client_if_transport_changed().await;
     let pick = crate::lines::auto_pick().await;
     let chosen = pick.get("base").and_then(Value::as_str).unwrap_or_default().to_string();
     let mut switched = false;
     let _write = LINE_WRITE_LOCK.lock().await;
     let previous = base();
-    let cancelled = is_line_selection_cancelled(selection)?;
+    let cancelled = is_line_selection_cancelled(selection)? || crate::source::active_source_id() != source_id;
     if !cancelled
         && pick.get("reason").and_then(Value::as_str) != Some("all-down")
         && !chosen.is_empty() && chosen != previous {
@@ -162,13 +162,13 @@ pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
 /// 这个只问一句「主站现在通不通」，代价一个请求，可以频繁调用。
 #[tauri::command]
 pub async fn line_try_main(state: State<'_, Api>) -> Result<Value, String> {
-    let selection = begin_line_selection()?;
+    let (selection, source_id) = (begin_line_selection()?, crate::source::active_source_id());
     crate::net::refresh_client_if_transport_changed().await;
     let probe = crate::lines::try_main().await;
     let mut switched = false;
     let _write = LINE_WRITE_LOCK.lock().await;
     let previous = base();
-    let cancelled = is_line_selection_cancelled(selection)?;
+    let cancelled = is_line_selection_cancelled(selection)? || crate::source::active_source_id() != source_id;
     if !cancelled && probe.get("ok").and_then(Value::as_bool).unwrap_or(false) {
         let chosen = probe.get("base").and_then(Value::as_str).unwrap_or_default().to_string();
         if !chosen.is_empty() && chosen != previous {

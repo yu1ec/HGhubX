@@ -36,6 +36,9 @@
  *   经 `@kit.ScanKit`（`scanBarcode.startScanForResult`）拉起 HarmonyOS 系统预授权默认扫码界面
  *   （内置相册识码入口，无需在 `module.json5` 申请 `ohos.permission.CAMERA`），并在系统能力
  *   缺失或用户取消时回传明确结果供前端回退。
+ * - `NativePlayerBridgePlugin`（`hghubx.player`）：
+ *   经 `@kit.MediaKit` `AVPlayer` 与 `@ohos-rs/ability` 的 `appendUnderlayChild` 在透明 `ArkWeb`
+ *   下层挂载 `XComponent` 透明打洞渲染，消费 `127.0.0.1` 作用域化本地回环媒体租约。
  * - `module.json5` 原生库压缩：
  *   为 `entry_mobile` / `entry_desktop` 统一幂等开启 `"compressNativeLibs": true`，避免 `.so` 以未压缩
  *   `ZIP_STORED` 形态打入 `.hap` 导致安装包体积翻倍（安装时由系统自动解压，多模块保持一致）。
@@ -1935,7 +1938,12 @@ const WINDOW_PLUGIN_ETS = `import {
 } from '@ohos-rs/ability';
 import common from '@ohos.app.ability.common';
 import window from '@ohos.window';
-import { ApplicationStateChangeCallback } from '@kit.AbilityKit';
+import {
+  AbilityConstant,
+  ApplicationStateChangeCallback,
+  Configuration,
+  EnvironmentCallback,
+} from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   bfCookies,
@@ -1962,6 +1970,9 @@ const BF_COOKIES_REQUEST_TYPE = 'hghubx.window.BfCookiesRequest';
 const BF_JSON_RESPONSE_TYPE = 'hghubx.window.BfJsonResponse';
 const BROWSER_FETCH_CLEAR_REQUEST_TYPE = 'hghubx.window.BrowserFetchClearRequest';
 const DEEP_LINK_EVENT_TYPE = 'hghubx.window.DeepLinkEvent';
+const SYSTEM_BOLD_TEXT_EVENT_TYPE = 'hghubx.window.SystemBoldTextEvent';
+const EMPTY_WINDOW_REQUEST_TYPE = 'hghubx.window.EmptyWindowRequest';
+const FONT_WEIGHT_SCALE_RESPONSE_TYPE = 'hghubx.window.FontWeightScaleResponse';
 const WINDOW_ACK_TYPE = 'hghubx.window.AckResponse';
 const MAX_DEEP_LINK_CHARS = 8192;
 
@@ -2002,6 +2013,22 @@ class DeepLinkEvent {
 
   constructor(url: string) {
     this.url = url;
+  }
+}
+
+class SystemBoldTextEvent {
+  readonly enabled: boolean;
+
+  constructor(enabled: boolean) {
+    this.enabled = enabled;
+  }
+}
+
+class FontWeightScaleResponse {
+  readonly scale: number;
+
+  constructor(scale: number) {
+    this.scale = scale;
   }
 }
 
@@ -2074,6 +2101,9 @@ export class WindowBridgePlugin extends AsyncPluginBase {
   private boundDeepLinkContext: BridgePluginContext | null = null;
   private appStateCallback: ApplicationStateChangeCallback | null = null;
   private registeredAppContext: common.ApplicationContext | null = null;
+  private envCallbackId: number | undefined = undefined;
+  private envAppContext: common.ApplicationContext | null = null;
+  private lastBoldText: boolean | undefined = undefined;
 
   onInstall(_context: BridgePluginHookContext): void {
     try {
@@ -2134,6 +2164,68 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     if (appCtx !== null && cb !== null) {
       try {
         appCtx.off('applicationStateChange', cb);
+      } catch (_err) {
+        // Ignore unregistration failures during teardown.
+      }
+    }
+  }
+
+  private emitSystemBoldText(enabled: boolean): void {
+    const ctx: BridgePluginContext | null = this.boundDeepLinkContext;
+    if (ctx === null) {
+      return;
+    }
+    try {
+      if (!ctx.isActive()) {
+        return;
+      }
+      const event = new SystemBoldTextEvent(enabled);
+      ctx.invokeNativeSync(
+        'system-bold-text',
+        SYSTEM_BOLD_TEXT_EVENT_TYPE,
+        WINDOW_ACK_TYPE,
+        event as ESObject,
+      );
+    } catch (_err) {
+      // Ignore transient bridge errors while ability is transitioning.
+    }
+  }
+
+  private ensureEnvironmentListener(abilityContext: common.UIAbilityContext): void {
+    if (this.envCallbackId !== undefined) {
+      return;
+    }
+    try {
+      const appCtx: common.ApplicationContext = abilityContext.getApplicationContext();
+      const cb: EnvironmentCallback = {
+        onConfigurationUpdated: (config: Configuration): void => {
+          const rawScale: number | undefined = config.fontWeightScale;
+          if (typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0) {
+            const enabled: boolean = rawScale > 1.05;
+            if (this.lastBoldText !== enabled) {
+              this.lastBoldText = enabled;
+              this.emitSystemBoldText(enabled);
+            }
+          }
+        },
+        onMemoryLevel: (_level: AbilityConstant.MemoryLevel): void => {},
+      };
+      this.envCallbackId = appCtx.on('environment', cb);
+      this.envAppContext = appCtx;
+    } catch (_err) {
+      this.envCallbackId = undefined;
+      this.envAppContext = null;
+    }
+  }
+
+  private unregisterEnvironmentListener(): void {
+    const appCtx: common.ApplicationContext | null = this.envAppContext;
+    const cbId: number | undefined = this.envCallbackId;
+    this.envAppContext = null;
+    this.envCallbackId = undefined;
+    if (appCtx !== null && cbId !== undefined) {
+      try {
+        appCtx.off('environment', cbId);
       } catch (_err) {
         // Ignore unregistration failures during teardown.
       }
@@ -2275,6 +2367,23 @@ export class WindowBridgePlugin extends AsyncPluginBase {
       return { typeName: WINDOW_ACK_TYPE, value: new WindowAckResponse(true) };
     }
 
+    if (action === 'get-font-weight-scale') {
+      if (payload.typeName !== EMPTY_WINDOW_REQUEST_TYPE) {
+        throw new Error(\`hghubx.window.get-font-weight-scale requires bridge type \${EMPTY_WINDOW_REQUEST_TYPE}\`);
+      }
+      this.ensureEnvironmentListener(context.abilityContext);
+      const rawScale: number | undefined = context.abilityContext.config?.fontWeightScale;
+      const scale: number =
+        typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0 ? rawScale : -1;
+      if (scale > 0) {
+        this.lastBoldText = scale > 1.05;
+      }
+      return {
+        typeName: FONT_WEIGHT_SCALE_RESPONSE_TYPE,
+        value: new FontWeightScaleResponse(scale),
+      };
+    }
+
     if (action === 'set-system-bar-theme') {
       if (
         payload.typeName !== SYSTEM_BAR_THEME_REQUEST_TYPE ||
@@ -2412,6 +2521,7 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     this.themeToken += 1;
     this.clearRestoreTimer();
     this.unregisterBfAppStateListener();
+    this.unregisterEnvironmentListener();
     hibernateAllOhosBrowserFetch();
     if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
       activeDeepLinkContext = null;
@@ -2425,6 +2535,7 @@ export class WindowBridgePlugin extends AsyncPluginBase {
     this.themeToken += 1;
     this.clearRestoreTimer();
     this.unregisterBfAppStateListener();
+    this.unregisterEnvironmentListener();
     if (this.boundDeepLinkContext !== null && activeDeepLinkContext === this.boundDeepLinkContext) {
       activeDeepLinkContext = null;
     }
@@ -3530,6 +3641,1081 @@ export class ScanBridgePlugin extends AsyncPluginBase {
 }
 `;
 
+const NATIVE_PLAYER_PLUGIN_ETS = `import { media } from '@kit.MediaKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { BuilderNode, FrameNode, UIContext } from '@kit.ArkUI';
+import {
+  AsyncPluginBase,
+  BridgeCallContext,
+  BridgeContextRequirement,
+  BridgeLifecycleEvent,
+  BridgePluginContext,
+  BridgePluginHookContext,
+  BridgeTypedValue,
+} from '@ohos-rs/ability';
+
+const PLAYER_CMD_REQUEST_TYPE = 'hghubx.player.CommandRequest';
+const PLAYER_JSON_RESPONSE_TYPE = 'hghubx.player.JsonResponse';
+const PLAYER_UNDERLAY_KEY = 'hghubx.player.surface';
+
+interface PlayerCommandRequest {
+  session: string;
+  action: string;
+  url: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+class PlayerJsonResponse {
+  readonly ok: boolean;
+  readonly resultJson: string;
+
+  constructor(ok: boolean, resultJson: string) {
+    this.ok = ok;
+    this.resultJson = resultJson;
+  }
+}
+
+class PlayerTrackEntry {
+  readonly id: number;
+  readonly title: string;
+  readonly language: string;
+  readonly selected: boolean;
+
+  constructor(id: number, title: string, language: string, selected: boolean) {
+    this.id = id;
+    this.title = title;
+    this.language = language;
+    this.selected = selected;
+  }
+}
+
+class PlayerChapterEntry {
+  readonly title: string;
+  readonly time: number;
+
+  constructor(title: string, time: number) {
+    this.title = title;
+    this.time = time;
+  }
+}
+
+class PlayerTracksPayload {
+  readonly audio: PlayerTrackEntry[];
+  readonly subtitles: PlayerTrackEntry[];
+  readonly chapters: PlayerChapterEntry[];
+
+  constructor(audio: PlayerTrackEntry[], subtitles: PlayerTrackEntry[]) {
+    this.audio = audio;
+    this.subtitles = subtitles;
+    this.chapters = [];
+  }
+}
+
+class PlayerStatusPayload {
+  readonly time: number;
+  readonly duration: number;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  readonly ready: boolean;
+  readonly error: boolean;
+  readonly width: number;
+  readonly height: number;
+  readonly live: boolean;
+
+  constructor(
+    time: number,
+    duration: number,
+    paused: boolean,
+    ended: boolean,
+    ready: boolean,
+    error: boolean,
+    width: number,
+    height: number,
+    live: boolean,
+  ) {
+    this.time = time;
+    this.duration = duration;
+    this.paused = paused;
+    this.ended = ended;
+    this.ready = ready;
+    this.error = error;
+    this.width = width;
+    this.height = height;
+    this.live = live;
+  }
+}
+
+class PlayerStatsPayload {
+  readonly engine: string;
+  readonly decoderMode: string;
+  readonly hardware: boolean;
+  readonly decoder: string;
+  readonly videoCodec: string;
+  readonly audioCodec: string;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly droppedFrames: number;
+  readonly bufferedSecs: number;
+  readonly colorSpace: string;
+  readonly protocol: string;
+
+  constructor(
+    videoCodec: string,
+    audioCodec: string,
+    width: number,
+    height: number,
+    fps: number,
+    bufferedSecs: number,
+    protocol: string,
+  ) {
+    this.engine = 'avplayer';
+    this.decoderMode = 'auto';
+    this.hardware = true;
+    this.decoder = 'AVPlayer';
+    this.videoCodec = videoCodec;
+    this.audioCodec = audioCodec;
+    this.width = width;
+    this.height = height;
+    this.fps = fps;
+    this.droppedFrames = 0;
+    this.bufferedSecs = bufferedSecs;
+    this.colorSpace = '';
+    this.protocol = protocol;
+  }
+}
+
+class TrackMeta {
+  readonly index: number;
+  readonly type: number;
+  readonly mime: string;
+  readonly language: string;
+  readonly fps: number;
+
+  constructor(index: number, type: number, mime: string, language: string, fps: number) {
+    this.index = index;
+    this.type = type;
+    this.mime = mime;
+    this.language = language;
+    this.fps = fps;
+  }
+}
+
+class PlayerUnderlayParams {
+  readonly xComponentId: string;
+  readonly xController: XComponentController;
+  readonly visible: boolean;
+  readonly boxX: number;
+  readonly boxY: number;
+  readonly boxW: number;
+  readonly boxH: number;
+  readonly surfW: number;
+  readonly surfH: number;
+  readonly rotationDeg: number;
+  readonly onSurfaceReady: (surfaceId: string) => void;
+  readonly onSurfaceDestroyed: () => void;
+  readonly onRootResize: (w: number, h: number) => void;
+
+  constructor(
+    xComponentId: string,
+    xController: XComponentController,
+    visible: boolean,
+    boxX: number,
+    boxY: number,
+    boxW: number,
+    boxH: number,
+    surfW: number,
+    surfH: number,
+    rotationDeg: number,
+    onSurfaceReady: (surfaceId: string) => void,
+    onSurfaceDestroyed: () => void,
+    onRootResize: (w: number, h: number) => void,
+  ) {
+    this.xComponentId = xComponentId;
+    this.xController = xController;
+    this.visible = visible;
+    this.boxX = boxX;
+    this.boxY = boxY;
+    this.boxW = boxW;
+    this.boxH = boxH;
+    this.surfW = surfW;
+    this.surfH = surfH;
+    this.rotationDeg = rotationDeg;
+    this.onSurfaceReady = onSurfaceReady;
+    this.onSurfaceDestroyed = onSurfaceDestroyed;
+    this.onRootResize = onRootResize;
+  }
+}
+
+@Builder
+function buildNativePlayerUnderlay(params: PlayerUnderlayParams): void {
+  Stack({ alignContent: Alignment.TopStart }) {
+    Stack({ alignContent: Alignment.Center }) {
+      XComponent({
+        id: params.xComponentId,
+        type: XComponentType.SURFACE,
+        controller: params.xController,
+      })
+        .width(params.surfW)
+        .height(params.surfH)
+        .rotate({ angle: params.rotationDeg })
+        .onLoad((): void => {
+          try {
+            const sid: string = params.xController.getXComponentSurfaceId();
+            if (sid.length > 0) {
+              params.onSurfaceReady(sid);
+            }
+          } catch (_err) {
+            // Surface ID unavailable during teardown.
+          }
+        })
+        .onDestroy((): void => {
+          params.onSurfaceDestroyed();
+        })
+    }
+    .position({ x: params.boxX, y: params.boxY })
+    .width(params.boxW)
+    .height(params.boxH)
+    .clip(true)
+    .backgroundColor(Color.Black)
+    .opacity(params.visible ? 1 : 0)
+    .hitTestBehavior(HitTestMode.None)
+  }
+  .width('100%')
+  .height('100%')
+  .backgroundColor(Color.Transparent)
+  .hitTestBehavior(HitTestMode.None)
+  .onAreaChange((_oldArea: Area, newArea: Area): void => {
+    const w: number = typeof newArea.width === 'number' && Number.isFinite(newArea.width) ? newArea.width : 0;
+    const h: number = typeof newArea.height === 'number' && Number.isFinite(newArea.height) ? newArea.height : 0;
+    if (w > 0 && h > 0) {
+      params.onRootResize(w, h);
+    }
+  })
+}
+
+function mapPlaybackSpeed(rate: number): media.PlaybackSpeed {
+  if (rate <= 0.625) {
+    return media.PlaybackSpeed.SPEED_FORWARD_0_50_X;
+  }
+  if (rate <= 0.875) {
+    return media.PlaybackSpeed.SPEED_FORWARD_0_75_X;
+  }
+  if (rate <= 1.125) {
+    return media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
+  }
+  if (rate <= 1.375) {
+    return media.PlaybackSpeed.SPEED_FORWARD_1_25_X;
+  }
+  if (rate <= 1.625) {
+    return media.PlaybackSpeed.SPEED_FORWARD_1_50_X;
+  }
+  if (rate <= 1.875) {
+    return media.PlaybackSpeed.SPEED_FORWARD_1_75_X;
+  }
+  if (rate <= 2.5) {
+    return media.PlaybackSpeed.SPEED_FORWARD_2_00_X;
+  }
+  return media.PlaybackSpeed.SPEED_FORWARD_3_00_X;
+}
+
+function shortCodecName(mime: string): string {
+  const lower: string = mime.toLowerCase();
+  if (lower.includes('hevc') || lower.includes('h265') || lower.includes('hvc1')) {
+    return 'hevc';
+  }
+  if (lower.includes('avc') || lower.includes('h264')) {
+    return 'h264';
+  }
+  if (lower.includes('av01') || lower.includes('av1')) {
+    return 'av1';
+  }
+  if (lower.includes('vp9')) {
+    return 'vp9';
+  }
+  if (lower.includes('mp4a') || lower.includes('aac')) {
+    return 'aac';
+  }
+  if (lower.includes('eac3') || lower.includes('ec-3')) {
+    return 'eac3';
+  }
+  if (lower.includes('ac3') || lower.includes('ac-3')) {
+    return 'ac3';
+  }
+  if (lower.includes('opus')) {
+    return 'opus';
+  }
+  if (lower.includes('flac')) {
+    return 'flac';
+  }
+  if (lower.includes('mpeg') || lower.includes('mp3')) {
+    return 'mp3';
+  }
+  const slash: number = lower.indexOf('/');
+  return slash >= 0 ? lower.slice(slash + 1) : lower;
+}
+
+function readDescNumber(desc: media.MediaDescription, key: string): number {
+  const raw: Object | undefined = desc[key];
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const parsed: number = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return -1;
+}
+
+function readDescString(desc: media.MediaDescription, key: string): string {
+  const raw: Object | undefined = desc[key];
+  return typeof raw === 'string' ? raw : '';
+}
+
+class ActiveOhosPlayback {
+  readonly session: string;
+  readonly protocol: string;
+  readonly xComponentId: string;
+  readonly xController: XComponentController = new XComponentController();
+  private readonly pluginContext: BridgePluginContext;
+  private underlayNode: BuilderNode<[PlayerUnderlayParams]> | null = null;
+  private player: media.AVPlayer | null = null;
+  private state: string = 'idle';
+  private surfaceId: string = '';
+  private prepareStarted: boolean = false;
+  private released: boolean = false;
+  private ready: boolean = false;
+  private failed: boolean = false;
+  private reachedEnd: boolean = false;
+  private wantPlay: boolean = false;
+  private desiredVolume: number = 1.0;
+  private desiredRate: number = 1.0;
+  private pendingSeekMs: number = -1;
+  private currentTimeMs: number = 0;
+  private durationMs: number = 0;
+  private videoWidth: number = 0;
+  private videoHeight: number = 0;
+  private bufferedSecs: number = 0;
+  private fitMode: number = 0;
+  private rotationDeg: number = 0;
+  private hasRect: boolean = false;
+  private rectX: number = 0;
+  private rectY: number = 0;
+  private rectW: number = 0;
+  private rectH: number = 0;
+  private rootW: number = 360;
+  private rootH: number = 780;
+  private tracks: TrackMeta[] = [];
+  private selectedTrackIds: number[] = [];
+  private videoCodec: string = '';
+  private audioCodec: string = '';
+  private fps: number = 0;
+
+  constructor(session: string, url: string, pluginContext: BridgePluginContext, seq: number) {
+    this.session = session;
+    this.protocol = url.indexOf('/hls?') >= 0 ? 'hls' : 'direct';
+    this.pluginContext = pluginContext;
+    this.xComponentId = \`hghubx_avp_\${seq}\`;
+  }
+
+  private buildUnderlayParams(): PlayerUnderlayParams {
+    const rw: number = this.rootW > 0 ? this.rootW : 360;
+    const rh: number = this.rootH > 0 ? this.rootH : 780;
+    const rawW: number = this.hasRect ? this.rectW * rw : 2;
+    const rawH: number = this.hasRect ? this.rectH * rh : 2;
+    const visible: boolean = this.hasRect && rawW > 1 && rawH > 1;
+    const boxX: number = visible ? this.rectX * rw : 0;
+    const boxY: number = visible ? this.rectY * rh : 0;
+    const boxW: number = visible ? rawW : 2;
+    const boxH: number = visible ? rawH : 2;
+
+    const availW: number = this.rotationDeg === 90 ? boxH : boxW;
+    const availH: number = this.rotationDeg === 90 ? boxW : boxH;
+    let surfW: number = availW;
+    let surfH: number = availH;
+    if (this.fitMode !== 2 && this.videoWidth > 0 && this.videoHeight > 0 && availW > 0 && availH > 0) {
+      const videoAspect: number = this.videoWidth / this.videoHeight;
+      const boxAspect: number = availW / availH;
+      if (this.fitMode === 1) {
+        if (videoAspect > boxAspect) {
+          surfH = availH;
+          surfW = availH * videoAspect;
+        } else {
+          surfW = availW;
+          surfH = availW / videoAspect;
+        }
+      } else {
+        if (videoAspect > boxAspect) {
+          surfW = availW;
+          surfH = availW / videoAspect;
+        } else {
+          surfH = availH;
+          surfW = availH * videoAspect;
+        }
+      }
+    }
+
+    return new PlayerUnderlayParams(
+      this.xComponentId,
+      this.xController,
+      visible,
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      surfW,
+      surfH,
+      this.rotationDeg,
+      (sid: string): void => {
+        this.handleSurfaceReady(sid);
+      },
+      (): void => {
+        this.surfaceId = '';
+      },
+      (w: number, h: number): void => {
+        if (Math.abs(w - this.rootW) > 0.5 || Math.abs(h - this.rootH) > 0.5) {
+          this.rootW = w;
+          this.rootH = h;
+          this.updateUnderlay();
+        }
+      },
+    );
+  }
+
+  private updateUnderlay(): void {
+    if (this.released || this.underlayNode === null) {
+      return;
+    }
+    try {
+      this.underlayNode.update(this.buildUnderlayParams());
+    } catch (_err) {
+      // Ignore layout updates after detach.
+    }
+  }
+
+  private handleSurfaceReady(sid: string): void {
+    if (this.released) {
+      return;
+    }
+    this.surfaceId = sid;
+    this.tryPrepare();
+  }
+
+  private tryPrepare(): void {
+    if (this.released || this.prepareStarted || this.player === null) {
+      return;
+    }
+    if (this.state !== 'initialized' || this.surfaceId.length === 0) {
+      return;
+    }
+    this.prepareStarted = true;
+    try {
+      this.player.surfaceId = this.surfaceId;
+      void this.player.prepare().catch((): void => {
+        if (!this.released) {
+          this.failed = true;
+          this.wantPlay = false;
+        }
+      });
+    } catch (_err) {
+      this.failed = true;
+      this.wantPlay = false;
+    }
+  }
+
+  private async refreshTracks(): Promise<void> {
+    if (this.released || this.player === null || !this.ready) {
+      return;
+    }
+    try {
+      const list: Array<media.MediaDescription> = await this.player.getTrackDescription();
+      if (this.released) {
+        return;
+      }
+      const next: TrackMeta[] = [];
+      let vCodec: string = '';
+      let aCodec: string = '';
+      let vFps: number = 0;
+      for (let i: number = 0; i < list.length; i += 1) {
+        const desc: media.MediaDescription = list[i];
+        const idx: number = readDescNumber(desc, media.MediaDescriptionKey.MD_KEY_TRACK_INDEX);
+        const trackType: number = readDescNumber(desc, media.MediaDescriptionKey.MD_KEY_TRACK_TYPE);
+        const mime: string = readDescString(desc, media.MediaDescriptionKey.MD_KEY_CODEC_MIME);
+        const lang: string = readDescString(desc, media.MediaDescriptionKey.MD_KEY_LANGUAGE);
+        const rawFps: number = readDescNumber(desc, media.MediaDescriptionKey.MD_KEY_FRAME_RATE);
+        const fpsVal: number = rawFps > 1000 ? rawFps / 100.0 : rawFps > 0 ? rawFps : 0;
+        if (idx >= 0) {
+          next.push(new TrackMeta(idx, trackType, mime, lang, fpsVal));
+        }
+        if (trackType === 1) {
+          if (vCodec.length === 0 && mime.length > 0) {
+            vCodec = shortCodecName(mime);
+          }
+          if (vFps <= 0 && fpsVal > 0) {
+            vFps = Math.round(fpsVal * 10) / 10;
+          }
+        } else if (trackType === 0 && aCodec.length === 0 && mime.length > 0) {
+          aCodec = shortCodecName(mime);
+        }
+      }
+      this.tracks = next;
+      if (vCodec.length > 0) {
+        this.videoCodec = vCodec;
+      }
+      if (aCodec.length > 0) {
+        this.audioCodec = aCodec;
+      }
+      if (vFps > 0) {
+        this.fps = vFps;
+      }
+      try {
+        const selected: Array<number> = await this.player.getSelectedTracks();
+        if (!this.released) {
+          this.selectedTrackIds = selected.slice();
+        }
+      } catch (_selErr) {
+        // Optional on older API levels.
+      }
+    } catch (_err) {
+      // Track description is optional on some streams.
+    }
+  }
+
+  private canControl(): boolean {
+    return (
+      !this.released &&
+      !this.failed &&
+      this.player !== null &&
+      (this.state === 'prepared' ||
+        this.state === 'playing' ||
+        this.state === 'paused' ||
+        this.state === 'completed')
+    );
+  }
+
+  private applyControlsOnPrepared(): void {
+    if (!this.canControl() || this.player === null) {
+      return;
+    }
+    try {
+      this.player.loop = false;
+      this.player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT;
+    } catch (_scaleErr) {
+      // Best-effort defaults.
+    }
+    try {
+      this.player.setVolume(this.desiredVolume);
+    } catch (_volErr) {
+      // Ignore volume error.
+    }
+    if (Math.abs(this.desiredRate - 1.0) > 0.01) {
+      try {
+        this.player.setSpeed(mapPlaybackSpeed(this.desiredRate));
+      } catch (_spdErr) {
+        // Ignore speed error on streams that reject rate changes.
+      }
+    }
+    if (this.pendingSeekMs >= 0 && this.durationMs > 0) {
+      const target: number = Math.min(this.pendingSeekMs, Math.max(0, this.durationMs - 150));
+      this.pendingSeekMs = -1;
+      try {
+        this.player.seek(target);
+      } catch (_seekErr) {
+        // Ignore initial seek error.
+      }
+    }
+    if (this.wantPlay && this.state !== 'playing') {
+      void this.player.play().catch((): void => {});
+    }
+  }
+
+  async open(url: string): Promise<boolean> {
+    if (this.released) {
+      return false;
+    }
+    const uiContext: UIContext = this.pluginContext.getUIContext();
+    const node: BuilderNode<[PlayerUnderlayParams]> = new BuilderNode<[PlayerUnderlayParams]>(uiContext);
+    node.build(wrapBuilder<[PlayerUnderlayParams]>(buildNativePlayerUnderlay), this.buildUnderlayParams());
+    const frameNode: FrameNode | null = node.getFrameNode();
+    if (frameNode === null) {
+      try {
+        node.dispose();
+      } catch (_dErr) {
+        // Ignore dispose failure.
+      }
+      return false;
+    }
+    this.underlayNode = node;
+    this.pluginContext.appendUnderlayChild(PLAYER_UNDERLAY_KEY, frameNode, (): void => {
+      try {
+        node.dispose();
+      } catch (_disposeErr) {
+        // Ignore cleanup failure.
+      }
+    });
+
+    const avPlayer: media.AVPlayer = await media.createAVPlayer();
+    if (this.released) {
+      try {
+        await avPlayer.release();
+      } catch (_relErr) {
+        // Ignore release error.
+      }
+      return false;
+    }
+    this.player = avPlayer;
+
+    avPlayer.on('stateChange', (nextState: media.AVPlayerState, _reason: media.StateChangeReason): void => {
+      if (this.released) {
+        return;
+      }
+      this.state = String(nextState);
+      if (this.state === 'initialized') {
+        this.tryPrepare();
+      } else if (this.state === 'prepared') {
+        this.ready = true;
+        this.reachedEnd = false;
+        const dur: number = avPlayer.duration;
+        this.durationMs = Number.isFinite(dur) && dur > 0 ? dur : 0;
+        const w: number = avPlayer.width;
+        const h: number = avPlayer.height;
+        if (w > 0 && h > 0) {
+          this.videoWidth = w;
+          this.videoHeight = h;
+          this.updateUnderlay();
+        }
+        this.applyControlsOnPrepared();
+        void this.refreshTracks();
+      } else if (this.state === 'completed') {
+        this.reachedEnd = true;
+        this.wantPlay = false;
+      } else if (this.state === 'error') {
+        this.failed = true;
+        this.wantPlay = false;
+      }
+    });
+
+    avPlayer.on('videoSizeChange', (width: number, height: number): void => {
+      if (this.released) {
+        return;
+      }
+      if (width > 0 && height > 0) {
+        this.videoWidth = width;
+        this.videoHeight = height;
+        this.updateUnderlay();
+      }
+    });
+
+    avPlayer.on('timeUpdate', (timeMs: number): void => {
+      if (!this.released && Number.isFinite(timeMs) && timeMs >= 0) {
+        this.currentTimeMs = timeMs;
+      }
+    });
+
+    avPlayer.on('bufferingUpdate', (infoType: media.BufferingInfoType, value: number): void => {
+      if (this.released) {
+        return;
+      }
+      if (infoType === media.BufferingInfoType.CACHED_DURATION && Number.isFinite(value) && value >= 0) {
+        this.bufferedSecs = Math.round((value / 1000.0) * 10) / 10;
+      }
+    });
+
+    avPlayer.on('error', (_err: BusinessError): void => {
+      if (!this.released) {
+        this.failed = true;
+        this.wantPlay = false;
+      }
+    });
+
+    avPlayer.url = url;
+    return true;
+  }
+
+  setLayout(x: number, y: number, w: number, h: number): void {
+    if (this.released) {
+      return;
+    }
+    this.hasRect = true;
+    this.rectX = x;
+    this.rectY = y;
+    this.rectW = w;
+    this.rectH = h;
+    this.updateUnderlay();
+  }
+
+  setFit(fit: number): void {
+    this.fitMode = fit === 1 || fit === 2 ? fit : 0;
+    this.updateUnderlay();
+  }
+
+  setRotation(deg: number): void {
+    const normalized: number = deg === 90 ? 90 : 0;
+    if (this.rotationDeg === normalized) {
+      return;
+    }
+    this.rotationDeg = normalized;
+    this.updateUnderlay();
+  }
+
+  async play(): Promise<void> {
+    if (this.released || this.failed || this.player === null) {
+      return;
+    }
+    this.wantPlay = true;
+    if (this.reachedEnd && this.durationMs > 0) {
+      this.reachedEnd = false;
+      try {
+        this.player.seek(0);
+      } catch (_err) {
+        // Ignore seek reset failure.
+      }
+    }
+    if (this.state === 'prepared' || this.state === 'paused' || this.state === 'completed') {
+      try {
+        await this.player.play();
+      } catch (_playErr) {
+        // State transition may still be settling.
+      }
+    }
+  }
+
+  async pause(): Promise<void> {
+    if (this.released || this.player === null) {
+      return;
+    }
+    this.wantPlay = false;
+    if (this.state === 'playing') {
+      try {
+        await this.player.pause();
+      } catch (_pauseErr) {
+        // Ignore pause race.
+      }
+    }
+  }
+
+  seek(seconds: number): void {
+    if (this.released || this.failed || this.player === null) {
+      return;
+    }
+    const targetMs: number = Math.max(0, Math.round(seconds * 1000.0));
+    this.reachedEnd = false;
+    if (!this.canControl()) {
+      this.pendingSeekMs = targetMs;
+      return;
+    }
+    if (this.durationMs <= 0) {
+      return;
+    }
+    const clampedMs: number = Math.min(targetMs, Math.max(0, this.durationMs - 150));
+    this.currentTimeMs = clampedMs;
+    try {
+      this.player.seek(clampedMs);
+    } catch (_err) {
+      // Ignore seek errors during transition.
+    }
+  }
+
+  setVolume(vol: number): void {
+    if (this.released) {
+      return;
+    }
+    const clamped: number = Math.max(0.0, Math.min(1.0, vol));
+    this.desiredVolume = clamped;
+    if (this.canControl() && this.player !== null) {
+      try {
+        this.player.setVolume(clamped);
+      } catch (_err) {
+        // Ignore volume errors.
+      }
+    }
+  }
+
+  setRate(rate: number): void {
+    if (this.released) {
+      return;
+    }
+    const clamped: number = Math.max(0.1, Math.min(8.0, rate));
+    this.desiredRate = clamped;
+    if (this.canControl() && this.player !== null) {
+      try {
+        this.player.setSpeed(mapPlaybackSpeed(clamped));
+      } catch (_err) {
+        // Ignore unsupported speed changes.
+      }
+    }
+  }
+
+  async tracksPayload(): Promise<PlayerTracksPayload> {
+    await this.refreshTracks();
+    const audio: PlayerTrackEntry[] = [];
+    const subtitles: PlayerTrackEntry[] = [];
+    for (let i: number = 0; i < this.tracks.length; i += 1) {
+      const t: TrackMeta = this.tracks[i];
+      const selected: boolean = this.selectedTrackIds.indexOf(t.index) >= 0;
+      const title: string = t.language.length > 0 ? t.language : shortCodecName(t.mime);
+      if (t.type === 0) {
+        audio.push(new PlayerTrackEntry(t.index, title, t.language, selected));
+      } else if (t.type === 2) {
+        subtitles.push(new PlayerTrackEntry(t.index, title, t.language, selected));
+      }
+    }
+    return new PlayerTracksPayload(audio, subtitles);
+  }
+
+  async selectTrack(isSubtitle: boolean, trackId: number): Promise<boolean> {
+    if (!this.canControl() || this.player === null) {
+      return false;
+    }
+    try {
+      if (isSubtitle && trackId === -1) {
+        for (let i: number = 0; i < this.tracks.length; i += 1) {
+          const t: TrackMeta = this.tracks[i];
+          if (t.type === 2 && this.selectedTrackIds.indexOf(t.index) >= 0) {
+            await this.player.deselectTrack(t.index);
+          }
+        }
+        await this.refreshTracks();
+        return true;
+      }
+      if (trackId < 0) {
+        return false;
+      }
+      await this.player.selectTrack(trackId);
+      await this.refreshTracks();
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  statusPayload(): PlayerStatusPayload {
+    let timeMs: number = this.currentTimeMs;
+    if (this.player !== null && this.ready) {
+      const cur: number = this.player.currentTime;
+      if (Number.isFinite(cur) && cur >= 0) {
+        timeMs = cur;
+        this.currentTimeMs = cur;
+      }
+      const dur: number = this.player.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        this.durationMs = dur;
+      }
+    }
+    const live: boolean = this.ready && this.durationMs <= 0;
+    const paused: boolean =
+      !this.wantPlay ||
+      this.state === 'paused' ||
+      this.state === 'prepared' ||
+      this.state === 'idle' ||
+      this.state === 'initialized' ||
+      this.reachedEnd ||
+      this.failed;
+
+    return new PlayerStatusPayload(
+      timeMs / 1000.0,
+      live ? 0.0 : this.durationMs / 1000.0,
+      paused,
+      this.reachedEnd,
+      this.ready && !this.failed,
+      this.failed,
+      this.videoWidth,
+      this.videoHeight,
+      live,
+    );
+  }
+
+  statsPayload(): PlayerStatsPayload {
+    return new PlayerStatsPayload(
+      this.videoCodec,
+      this.audioCodec,
+      this.videoWidth,
+      this.videoHeight,
+      this.fps,
+      this.bufferedSecs,
+      this.protocol,
+    );
+  }
+
+  async release(): Promise<void> {
+    if (this.released) {
+      return;
+    }
+    this.released = true;
+    this.wantPlay = false;
+
+    const p: media.AVPlayer | null = this.player;
+    this.player = null;
+    if (p !== null) {
+      try {
+        p.off('stateChange');
+        p.off('videoSizeChange');
+        p.off('timeUpdate');
+        p.off('bufferingUpdate');
+        p.off('error');
+      } catch (_offErr) {
+        // Ignore callback cleanup errors.
+      }
+      try {
+        await p.release();
+      } catch (_relErr) {
+        // Ignore release errors.
+      }
+    }
+    this.underlayNode = null;
+    try {
+      this.pluginContext.removeUnderlayChild(PLAYER_UNDERLAY_KEY);
+    } catch (_rmErr) {
+      // Ignore underlay removal after teardown.
+    }
+  }
+}
+
+export class NativePlayerBridgePlugin extends AsyncPluginBase {
+  readonly id: string = 'hghubx.player';
+  readonly requires: BridgeContextRequirement[] = ['ability', 'ui-context'];
+  private active: ActiveOhosPlayback | null = null;
+  private seq: number = 0;
+
+  onLifecycle(event: BridgeLifecycleEvent, _context: BridgePluginHookContext): void {
+    if (event.kind === 'ability-destroy') {
+      void this.releaseActive();
+    }
+  }
+
+  onDispose(_context: BridgePluginHookContext): void {
+    void this.releaseActive();
+  }
+
+  private async releaseActive(): Promise<void> {
+    const cur: ActiveOhosPlayback | null = this.active;
+    this.active = null;
+    if (cur !== null) {
+      await cur.release();
+    }
+  }
+
+  async invokeAsync(
+    action: string,
+    payload: BridgeTypedValue,
+    context: BridgeCallContext,
+  ): Promise<BridgeTypedValue> {
+    if (action !== 'command') {
+      throw new Error(\`Unsupported hghubx.player action '\${action}'\`);
+    }
+    if (
+      payload.typeName !== PLAYER_CMD_REQUEST_TYPE ||
+      payload.value === null ||
+      payload.value === undefined ||
+      typeof payload.value !== 'object'
+    ) {
+      throw new Error(\`hghubx.player.command requires bridge type \${PLAYER_CMD_REQUEST_TYPE}\`);
+    }
+    if (!context.isActive()) {
+      return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+    }
+
+    const req = payload.value as PlayerCommandRequest;
+    const cmd: string = req.action;
+
+    if (cmd === 'open') {
+      await this.releaseActive();
+      if (!req.url || req.url.length === 0) {
+        return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+      }
+      this.seq += 1;
+      const next: ActiveOhosPlayback = new ActiveOhosPlayback(
+        req.session,
+        req.url,
+        this.getContext(),
+        this.seq,
+      );
+      this.active = next;
+      try {
+        const opened: boolean = await next.open(req.url);
+        if (!opened) {
+          if (this.active === next) {
+            this.active = null;
+          }
+          await next.release();
+          return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+        }
+        return {
+          typeName: PLAYER_JSON_RESPONSE_TYPE,
+          value: new PlayerJsonResponse(true, JSON.stringify(next.statusPayload())),
+        };
+      } catch (_openErr) {
+        if (this.active === next) {
+          this.active = null;
+        }
+        await next.release();
+        return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+      }
+    }
+
+    const cur: ActiveOhosPlayback | null = this.active;
+    const matches: boolean = cur !== null && cur.session === req.session;
+    if (cmd === 'close') {
+      if (matches) {
+        await this.releaseActive();
+      }
+      return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(true, 'null') };
+    }
+    if (!matches || cur === null) {
+      return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+    }
+
+    if (cmd === 'layout') {
+      cur.setLayout(req.x, req.y, req.w, req.h);
+      return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(true, 'null') };
+    }
+    if (cmd === 'fit') {
+      cur.setFit(Math.round(req.x));
+    } else if (cmd === 'rotation') {
+      cur.setRotation(Math.round(req.x));
+    } else if (cmd === 'play') {
+      await cur.play();
+    } else if (cmd === 'pause') {
+      await cur.pause();
+    } else if (cmd === 'seek') {
+      cur.seek(req.x);
+    } else if (cmd === 'volume') {
+      cur.setVolume(req.x);
+    } else if (cmd === 'rate') {
+      cur.setRate(req.x);
+    } else if (cmd === 'tracks') {
+      const tracks: PlayerTracksPayload = await cur.tracksPayload();
+      return {
+        typeName: PLAYER_JSON_RESPONSE_TYPE,
+        value: new PlayerJsonResponse(true, JSON.stringify(tracks)),
+      };
+    } else if (cmd === 'audio' || cmd === 'subtitle') {
+      const ok: boolean = await cur.selectTrack(cmd === 'subtitle', Math.round(req.x));
+      if (!ok) {
+        return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+      }
+    } else if (cmd === 'stats' || cmd === 'hwdec') {
+      return {
+        typeName: PLAYER_JSON_RESPONSE_TYPE,
+        value: new PlayerJsonResponse(true, JSON.stringify(cur.statsPayload())),
+      };
+    } else if (cmd !== 'status') {
+      return { typeName: PLAYER_JSON_RESPONSE_TYPE, value: new PlayerJsonResponse(false, '') };
+    }
+
+    return {
+      typeName: PLAYER_JSON_RESPONSE_TYPE,
+      value: new PlayerJsonResponse(true, JSON.stringify(cur.statusPayload())),
+    };
+  }
+}
+`;
+
 const BRIDGE_PLUGINS = [
   {
     className: "ShareBridgePlugin",
@@ -3560,6 +4746,12 @@ const BRIDGE_PLUGINS = [
     fileName: "ScanBridgePlugin.ets",
     fileStem: "ScanBridgePlugin",
     source: SCAN_PLUGIN_ETS,
+  },
+  {
+    className: "NativePlayerBridgePlugin",
+    fileName: "NativePlayerBridgePlugin.ets",
+    fileStem: "NativePlayerBridgePlugin",
+    source: NATIVE_PLAYER_PLUGIN_ETS,
   },
 ];
 
@@ -4225,5 +5417,5 @@ if (patchedCount === 0) {
   throw new Error("[patch-ohos-project] 未找到任何 EntryAbility.ets，无法注入鸿蒙桥接插件");
 }
 console.log(
-  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin / MediaBridgePlugin / ScanBridgePlugin（系统主题初始化 ${themePatchCount} 处，深链入口补丁 ${deepLinkAbilityCount} 处，新增 VIBRATE 权限 ${vibratePermCount} 处，新增 KEEP_BACKGROUND_RUNNING 权限 ${bgPermCount} 处，新增 audioPlayback 后台模式 ${bgModeCount} 处，新增 hghubx 深链 skill ${deepLinkSkillCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
+  `[patch-ohos-project] 已向 ${patchedCount} 个 HarmonyOS entry 注入 ShareBridgePlugin / WindowBridgePlugin / HapticBridgePlugin / MediaBridgePlugin / ScanBridgePlugin / NativePlayerBridgePlugin（系统主题初始化 ${themePatchCount} 处，深链入口补丁 ${deepLinkAbilityCount} 处，新增 VIBRATE 权限 ${vibratePermCount} 处，新增 KEEP_BACKGROUND_RUNNING 权限 ${bgPermCount} 处，新增 audioPlayback 后台模式 ${bgModeCount} 处，新增 hghubx 深链 skill ${deepLinkSkillCount} 处，开启 compressNativeLibs ${compressCount} 处）`,
 );

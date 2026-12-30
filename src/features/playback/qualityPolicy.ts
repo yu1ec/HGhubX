@@ -41,6 +41,12 @@ export type ResolveQualityInput = {
   selectedQualityId?: string | null;
   failedQualityIds?: ReadonlySet<string> | readonly string[] | null;
   legacyLabels?: { hd?: string; sd?: string };
+  /**
+   * Whether this environment can decode HEVC. Defaults to true so existing callers keep their behaviour;
+   * pass `canDecodeHevc()` to stop environments without HEVC decoding from selecting the HEVC stream, which
+   * would otherwise play audio over a frozen picture without ever raising `video.error`.
+   */
+  hevcSupported?: boolean;
 };
 
 export type ResolvedQualityPlan = {
@@ -243,6 +249,11 @@ export function resolveQualityPlan(input: ResolveQualityInput): ResolvedQualityP
   const declared = sanitizePlayQualities(input.qualities);
   const mainUrl = (input.mainUrl ?? "").trim() || (declared.length === 1 ? declared[0].url : "");
   const hevcUrl = (input.hevcUrl ?? "").trim();
+  // An undecodable HEVC stream must not be offered while an alternative exists: MP4 stays parseable and audio
+  // keeps playing while the video track silently fails, so no error arrives to trigger the existing fallback.
+  // HEVC-only sources are left untouched — blocking them would remove the only stream, and a false-negative
+  // probe would break playback that works today. Runtime failures keep both options so #286 can still retry.
+  const hevcUnsupported = input.hevcSupported === false && Boolean(mainUrl) && Boolean(hevcUrl) && hevcUrl !== mainUrl;
 
   // Mode (a): Source-declared dynamic qualities (>= 2 items)
   if (declared.length >= 2) {
@@ -310,12 +321,13 @@ export function resolveQualityPlan(input: ResolveQualityInput): ResolvedQualityP
     };
     const options = [hdOption, sdOption];
     let active: ResolvedQualityOption;
-    if (input.selectedQualityId === LEGACY_HD_QUALITY_ID && !failed.has(LEGACY_HD_QUALITY_ID)) {
+    const hdUsable = !failed.has(LEGACY_HD_QUALITY_ID) && !hevcUnsupported;
+    if (input.selectedQualityId === LEGACY_HD_QUALITY_ID && hdUsable) {
       active = hdOption;
     } else if (input.selectedQualityId === LEGACY_SD_QUALITY_ID && !failed.has(LEGACY_SD_QUALITY_ID)) {
       active = sdOption;
     } else {
-      active = input.preferHevc && !failed.has(LEGACY_HD_QUALITY_ID) ? hdOption : sdOption;
+      active = input.preferHevc && hdUsable ? hdOption : sdOption;
     }
     return {
       mode: "legacy",
@@ -404,7 +416,7 @@ export function resolveQualityPlan(input: ResolveQualityInput): ResolvedQualityP
 
 /** Resolve the preferred playback URL for preheating next episode / next video without HLS level state. */
 export function resolvePreferredStreamUrl(
-  input: Pick<ResolveQualityInput, "qualities" | "mainUrl" | "hevcUrl" | "preferHevc" | "selectedQualityId">,
+  input: Pick<ResolveQualityInput, "qualities" | "mainUrl" | "hevcUrl" | "preferHevc" | "selectedQualityId" | "hevcSupported">,
 ): string {
   return resolveQualityPlan({
     qualities: input.qualities,
@@ -412,6 +424,7 @@ export function resolvePreferredStreamUrl(
     hevcUrl: input.hevcUrl,
     preferHevc: input.preferHevc,
     selectedQualityId: input.selectedQualityId,
+    hevcSupported: input.hevcSupported,
   }).url;
 }
 

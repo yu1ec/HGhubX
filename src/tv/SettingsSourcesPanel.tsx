@@ -25,7 +25,7 @@ import {
 } from "../shared/model/sourceOrganization";
 import { pickLine, setAutoLine } from "../shared/network/autoLine";
 import { STORAGE_KEYS } from "../shared/storage/storage";
-import { focusElement, useRemoteScope, type RemoteKey } from "./remote";
+import { focusElement, isEditableTextInput, useRemoteScope, type RemoteKey } from "./remote";
 import { TV_COOKIES_UPDATED_DOM_EVENT } from "./siteAccessError";
 import { TvModal } from "./ui";
 
@@ -89,6 +89,8 @@ export default function SettingsSourcesPanel({
   const [pendingRemoveSource, setPendingRemoveSource] = useState<InstalledSourceSummary | null>(null);
   const [editingAliasSource, setEditingAliasSource] = useState<InstalledSourceSummary | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
+  const [customLineDraft, setCustomLineDraft] = useState("");
+  const [customLineError, setCustomLineError] = useState("");
   const [sourceStatuses, setSourceStatuses] = useState<Record<string, SourceCardStatus>>({});
   const [cookieCounts, setCookieCounts] = useState<Record<string, number>>({});
   const [organization, setOrganization] = useState<SourceOrganization>(() => {
@@ -264,15 +266,63 @@ export default function SettingsSourcesPanel({
     }
   };
 
+  useEffect(() => {
+    setCustomLineDraft(lines?.custom ? lines.base : "");
+    setCustomLineError("");
+  }, [lines?.custom, lines?.base]);
+
   useRemoteScope({
     id: "settings-source-alias",
     priority: 120,
     onKey: (key) => {
       if (!active || !editingAliasSource || busy || !isDigitKey(key)) return false;
+      if (isEditableTextInput(document.activeElement)) return false;
       setAliasDraft((prev) => (prev.length < SOURCE_ALIAS_LIMIT ? prev + key : prev));
       return true;
     },
   });
+
+  const handleSaveCustomLine = () => {
+    const raw = customLineDraft.trim();
+    try {
+      const parsed = new URL(raw);
+      if (
+        parsed.protocol !== "https:" ||
+        parsed.pathname !== "/" ||
+        parsed.search ||
+        parsed.hash ||
+        parsed.username ||
+        parsed.password
+      ) {
+        throw new Error();
+      }
+    } catch {
+      setCustomLineError(tr("network.enterAnHttpsRootOriginWithout"));
+      return;
+    }
+    setCustomLineError("");
+    void run(async () => {
+      await setAutoLine(false);
+      setAuto(false);
+      const next = await api.lineCustomSet(raw);
+      window.dispatchEvent(new Event("hg:line-changed"));
+      setLines(await api.lineState());
+      showInfo(tr("tv.customLineUpdated", hostOf(next.base)));
+    }, "");
+  };
+
+  const handleResetCustomLine = () => {
+    setCustomLineError("");
+    void run(async () => {
+      await setAutoLine(false);
+      setAuto(false);
+      await api.lineReset();
+      window.dispatchEvent(new Event("hg:line-changed"));
+      setLines(await api.lineState());
+      setCustomLineDraft("");
+      showInfo(tr("tv.defaultLineRestored"));
+    }, "");
+  };
 
   const handleAliasKey = (token: (typeof ALIAS_KEYS)[number]) => {
     if (token === "clear") {
@@ -681,6 +731,43 @@ export default function SettingsSourcesPanel({
               ))}
             </div>
           )}
+          <div className="tv-custom-line-card">
+            <h3>{tr("network.customMirror")}</h3>
+            <p className="tv-pref-effect">{tr("network.enterATrustedHttpsOriginSign")}</p>
+            <div className="tv-input-row" data-tv-region="custom-line-input-row">
+              <input
+                type="url"
+                className="tv-input"
+                data-tv-focus="custom-line-input"
+                aria-label={tr("network.mirrorUrl")}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+                value={customLineDraft}
+                placeholder="https://mirror.example.com"
+                onChange={(e) => { setCustomLineDraft(e.target.value); setCustomLineError(""); }}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleSaveCustomLine(); } }}
+              />
+              <button
+                type="button"
+                className="tv-primary"
+                data-tv-focus="custom-line-save"
+                disabled={busy || !customLineDraft.trim()}
+                onClick={handleSaveCustomLine}
+              >
+                {tr("network.saveMirror")}
+              </button>
+              <button
+                type="button"
+                data-tv-focus="custom-line-reset"
+                disabled={busy}
+                onClick={handleResetCustomLine}
+              >
+                {tr("network.restoreDefault")}
+              </button>
+            </div>
+            {customLineError && <p role="alert" className="tv-dm-status is-err">{customLineError}</p>}
+          </div>
         </>
       )}
 
@@ -723,8 +810,20 @@ export default function SettingsSourcesPanel({
           }
         >
           <p>{tr("settings.sourceAliasHint")}</p>
-          <div className="tv-lan-name-preview" role="status">
-            {aliasDraft || "—"}
+          <p className="tv-dm-muted">{tr("tv.inputDirectOrKeypadHint")}</p>
+          <div data-tv-region="source-alias-input" data-tv-columns="1">
+            <input
+              type="text"
+              className="tv-input tv-lan-name-input"
+              data-tv-focus="alias-input"
+              aria-label={tr("settings.sourceAlias")}
+              autoComplete="off"
+              maxLength={SOURCE_ALIAS_LIMIT}
+              disabled={busy}
+              value={aliasDraft}
+              onChange={(e) => setAliasDraft(e.target.value.slice(0, SOURCE_ALIAS_LIMIT))}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveAlias(aliasDraft); } }}
+            />
           </div>
           <div className="tv-lan-name-keypad" data-tv-region="source-alias-keypad" data-tv-columns="9">
             {ALIAS_KEYS.map((token) => (

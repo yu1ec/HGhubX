@@ -21,6 +21,7 @@ import {
 } from "../../shared/model/contentPreferences";
 import { useAccount, useHistory, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { autoLineEnabled } from "../../shared/network/autoLine";
+import { exportDanmakuConfigForLan } from "../danmaku/danmakuStore";
 import { IRefresh } from "../../shared/ui/icons";
 import { Button, Input } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
@@ -86,7 +87,18 @@ export default function LanInterconnect({
     mergePeerLibraries,
     exportSourceLibraries,
   } = useAccount();
-  const { preferHevc, setPreferHevc } = usePreferences();
+  const {
+    preferHevc,
+    setPreferHevc,
+    skipIntroSecs,
+    setSkipIntroSecs,
+    skipOutroSecs,
+    setSkipOutroSecs,
+    hlsAdFilter,
+    setHlsAdFilter,
+    autoplayMode,
+    setAutoplayMode,
+  } = usePreferences();
   const { activeSource, sourceState, refreshSourceState } = useSourceState();
   const toast = useToast();
   const history = useHistory(open);
@@ -136,6 +148,16 @@ export default function LanInterconnect({
       } catch { /* optional */ }
     }
 
+    let networkProxy: LanSyncPayload["networkProxy"];
+    try {
+      const px = await api.proxyState();
+      if (px.mode === "custom" && px.url?.trim()) {
+        networkProxy = { mode: "custom", url: px.url.trim() };
+      } else if (px.mode === "system" || px.mode === "off") {
+        networkProxy = { mode: px.mode };
+      }
+    } catch { /* optional */ }
+
     return {
       libraries: exportSourceLibraries(ids),
       contentPrefs: {
@@ -147,9 +169,26 @@ export default function LanInterconnect({
         preferHevc,
         autoLine: autoLineEnabled(),
         ...(lineBySource ? { lineBySource } : {}),
+        skipIntroSecs,
+        skipOutroSecs,
+        hlsAdFilter,
+        autoplayNext: autoplayMode !== "off",
       },
+      danmakuConfig: exportDanmakuConfigForLan(ids),
+      ...(networkProxy ? { networkProxy } : {}),
     };
-  }, [installedIds, activeSource?.id, exportSourceLibraries, contentPrefs.blockedTags, contentPrefs.pinnedTags, preferHevc]);
+  }, [
+    installedIds,
+    activeSource?.id,
+    exportSourceLibraries,
+    contentPrefs.blockedTags,
+    contentPrefs.pinnedTags,
+    preferHevc,
+    skipIntroSecs,
+    skipOutroSecs,
+    hlsAdFilter,
+    autoplayMode,
+  ]);
 
   const applyIncomingSync = useCallback(async (payload: LanSyncPayload) => {
     const summary = await applyStandardLanSyncPayload(payload, {
@@ -158,10 +197,26 @@ export default function LanInterconnect({
       accountScope,
       mergePeerLibraries,
       setPreferHevc,
+      setSkipIntroSecs,
+      setSkipOutroSecs,
+      setHlsAdFilter,
+      setAutoplayNext: (on) => setAutoplayMode(on ? (autoplayMode === "playlist" ? "playlist" : "series") : "off"),
     });
     toast(summary, "ok");
     return summary;
-  }, [installedIds, activeSource?.id, accountScope, mergePeerLibraries, setPreferHevc, toast]);
+  }, [
+    installedIds,
+    activeSource?.id,
+    accountScope,
+    mergePeerLibraries,
+    setPreferHevc,
+    setSkipIntroSecs,
+    setSkipOutroSecs,
+    setHlsAdFilter,
+    autoplayMode,
+    setAutoplayMode,
+    toast,
+  ]);
 
   const handleSourcesChanged = useCallback(async (ev?: { importedCount: number; fromName?: string }) => {
     notifyLanSourceChanged();

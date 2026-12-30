@@ -212,6 +212,7 @@ fn parse_request<'a>(bytes: &'a [u8], endpoint: &Endpoint) -> Result<Request<'a>
     let path = match path {
         "/hls" => "/hls",
         "/seg" => "/seg",
+        "/flv" => "/flv",
         _ => return Err(404),
     };
     let range = if method == "GET" && !if_range && range_count == 1 {
@@ -291,15 +292,34 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
             let headers = &buf[..header_len];
             // Even a rejected HEAD carries the corresponding GET length, never a body.
             let head = headers.starts_with(b"HEAD ");
-            let request = match parse_request(headers, endpoint) {
+            let mut request = match parse_request(headers, endpoint) {
                 Ok(request) => request,
                 Err(status) => {
                     return write_response(&mut stream, &mut head_buf, head, None, error_response(status), false).await;
                 }
             };
+            // Resolve only the current opaque lease; never embed upstream URLs in native players.
+            let leased_query;
+            let mut native_session: Option<String> = None;
+            if request.query.starts_with("native=") {
+                let Some((session_id, _kind, query)) =
+                    crate::native_player::resolve_lease(request.path, request.query)
+                else {
+                    return write_response(&mut stream, &mut head_buf, head, None, error_response(404), false).await;
+                };
+                leased_query = query;
+                request.query = &leased_query;
+                native_session = Some(session_id);
+            } else if request.path == "/flv" || !cfg!(any(target_os = "ios", target_env = "ohos", test)) {
+                return write_response(&mut stream, &mut head_buf, head, None, error_response(404), false).await;
+            }
             let keep_alive = request.keep_alive && req_idx + 1 < MAX_KEEPALIVE_REQUESTS;
             let mut handled_stream = false;
             let mut stream_keep = keep_alive;
+            if matches!(handler, Handler::Media) && request.path == "/flv" && native_session.is_some() {
+                serve_native_flv(&mut stream, &mut head_buf, request.head, request.query).await?;
+                return Ok(());
+            }
             if matches!(handler, Handler::Media) && request.path == "/seg" {
                 match crate::media_range::open_stream_segment(
                     request.query,
@@ -359,7 +379,30 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
                 stream_keep
             } else {
                 let write_res = tokio::time::timeout(REQUEST_TIMEOUT, async {
-                    let response = handler.response(&request, &endpoint.origin).await;
+                    let mut response = handler.response(&request, &endpoint.origin).await;
+                    if let Some(ref session_id) = native_session {
+                        if request.path == "/hls" && response.status() == StatusCode::OK {
+                            let body_bytes = response.into_body().into_cow_async().await;
+                            let rewritten = std::str::from_utf8(&body_bytes)
+                                .ok()
+                                .and_then(|text| {
+                                    crate::native_player::rewrite_leased_playlist(
+                                        session_id,
+                                        &endpoint.origin,
+                                        text,
+                                    )
+                                });
+                            response = match rewritten {
+                                Some(text) => Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("Content-Type", "application/vnd.apple.mpegurl")
+                                    .header("Cache-Control", "no-store")
+                                    .body(MediaBody::Owned(text.into_bytes()))
+                                    .expect("leased playlist response"),
+                                None => error_response(502),
+                            };
+                        }
+                    }
                     write_response(&mut stream, &mut head_buf, request.head, request.origin, response, keep_alive).await
                 })
                 .await;
@@ -385,6 +428,60 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
         }
     }
     stream.shutdown().await
+}
+
+async fn serve_native_flv(
+    stream: &mut TcpStream,
+    head_buf: &mut String,
+    head_only: bool,
+    query: &str,
+) -> io::Result<()> {
+    let (target, _, _, _) = crate::media_range::parse_route_query(query);
+    if target.is_empty() || crate::media_referer::is_inline_media_url(&target) {
+        return write_response(stream, head_buf, head_only, None, error_response(400), false).await;
+    }
+    let mut resp = match crate::media_flv::open_live_with_fallbacks(&target).await {
+        Ok(resp) => resp,
+        Err((_, Some(status))) => {
+            return write_response(stream, head_buf, head_only, None, error_response(status), false).await;
+        }
+        Err(_) => {
+            return write_response(stream, head_buf, head_only, None, error_response(502), false).await;
+        }
+    };
+    head_buf.clear();
+    head_buf.push_str(
+        "HTTP/1.1 200 OK\r\nContent-Type: video/x-flv\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+    );
+    if tokio::time::timeout(Duration::from_secs(10), stream.write_all(head_buf.as_bytes()))
+        .await
+        .map_or(true, |res| res.is_err())
+    {
+        return Ok(());
+    }
+    if head_only {
+        let _ = stream.shutdown().await;
+        return Ok(());
+    }
+    loop {
+        match tokio::time::timeout(crate::media_flv::CHUNK_IDLE_TIMEOUT, resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                crate::media_stats::record_rx(chunk.len() as u64);
+                if tokio::time::timeout(Duration::from_secs(30), stream.write_all(&chunk))
+                    .await
+                    .map_or(true, |res| res.is_err())
+                {
+                    break;
+                }
+            }
+            Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
+        }
+    }
+    let _ = stream.shutdown().await;
+    Ok(())
 }
 
 fn format_stream_head_into(

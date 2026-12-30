@@ -1,8 +1,18 @@
 import { Button, Input } from "../../shared/ui/ios/controls";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { fmtTime } from "../../shared/api/api";
 import { useSeekInput } from "./useSeekInput";
-import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import { ICheck, ICompress, IDanmaku, IExpand, IGlobe, ILockF, IMoon, IMore, INext, IPauseF, IPip, IPlayF, IPortraitDock, IPortraitDockExit, IRefresh, ITheater, IVertSwap, IVol, IVolMute } from "../../shared/ui/icons";
+import {
+  clampSleepMinutes,
+  clearSleepTimer,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_PRESETS,
+  useSleepTimer,
+} from "../../shared/model/sleepTimer";
 import type { PlaybackClock } from "./playbackClock";
 import { VideoFitButton } from "./VideoFitButton";
 import type { VideoFit } from "./videoFit";
@@ -70,6 +80,7 @@ type Props = {
   onTogglePip?: () => void;
   onFullscreen: () => void;
   onNext?: () => void;
+  tracks?: React.ReactNode;
   onReplay?: () => void;
   onToggleSwipe?: () => void;
   onToggleQuality?: () => void;
@@ -111,8 +122,8 @@ function createPreviewTimeStore(): PreviewTimeStore {
   };
 }
 
-/** Isolated 4 Hz clock + drag subscriber so PlayerControls buttons do not re-render on timeupdate. */
-function DesktopSeekBar({
+/** Imperative 4 Hz clock subscriber: zero React re-renders on timeupdate, React state only while scrubbing. */
+const DesktopSeekBar = memo(function DesktopSeekBar({
   clock, previewStore, duration, buffered, active, seekEnabled, seekKey, onSeek, onSeekInteraction, onScrubbingChange,
 }: {
   clock: PlaybackClock;
@@ -126,17 +137,41 @@ function DesktopSeekBar({
   onSeekInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
   onScrubbingChange?: (scrubbing: boolean) => void;
 }) {
-  const clockTime = useSyncExternalStore(active ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
+  const playedRef = useRef<HTMLSpanElement>(null);
+  const thumbRef = useRef<HTMLSpanElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const seek = useSeekInput({
-    time: clockTime,
+    getTime: clock.getSnapshot,
+    uncontrolled: true,
     duration,
     enabled: seekEnabled,
     resetKey: seekKey,
     onInteraction: onSeekInteraction,
     onSeek: (target, input) => onSeek(target, `desktop_${input}`),
   });
-  const frac = duration > 0 ? Math.max(0, Math.min(1, seek.time / duration)) : 0;
-  const pct = frac * 100;
+  const previewRef = useRef<number | null>(seek.preview);
+  previewRef.current = seek.preview;
+
+  const initialTime = seek.preview ?? clock.getSnapshot();
+  const initialFrac = duration > 0 ? Math.max(0, Math.min(1, initialTime / duration)) : 0;
+  const initialPct = initialFrac * 100;
+
+  useLayoutEffect(() => {
+    const syncBar = () => {
+      const t = previewRef.current ?? clock.getSnapshot();
+      const safeTime = Number.isFinite(t) && t > 0 ? t : 0;
+      const clampedTime = duration > 0 ? Math.min(safeTime, duration) : 0;
+      const f = duration > 0 ? Math.max(0, Math.min(1, clampedTime / duration)) : 0;
+      if (playedRef.current) playedRef.current.style.transform = `scaleX(${f})`;
+      if (thumbRef.current) thumbRef.current.style.transform = `translate3d(${f * 100}%, 0, 0)`;
+      if (inputRef.current) {
+        inputRef.current.value = String(clampedTime);
+      }
+    };
+    syncBar();
+    if (!active) return undefined;
+    return clock.subscribe(syncBar);
+  }, [clock, duration, active, seek.preview, seekKey]);
 
   useEffect(() => {
     previewStore.set(seek.scrubbing ? seek.time : null);
@@ -157,25 +192,26 @@ function DesktopSeekBar({
           style={{ width: "100%", transformOrigin: "left center", transform: `scaleX(${Math.max(0, Math.min(1, buffered))})` }}
         />
         <span
+          ref={playedRef}
           className="desktop-seek-played"
-          style={{ width: "100%", transformOrigin: "left center", transform: `scaleX(${frac})` }}
+          style={{ width: "100%", transformOrigin: "left center", transform: `scaleX(${initialFrac})` }}
         />
       </div>
       {/* Wrap the thumb in a 100%-width track child so % translate tracks width and preserves CSS hover/scrub scale. */}
-      <span style={{ position: "absolute", inset: 0, pointerEvents: "none", transform: `translate3d(${pct}%, 0, 0)` }}>
+      <span ref={thumbRef} style={{ position: "absolute", inset: 0, pointerEvents: "none", transform: `translate3d(${initialPct}%, 0, 0)` }}>
         <span className="desktop-seek-thumb" style={{ left: 0 }} />
       </span>
       {seek.scrubbing && (
-        <span className="desktop-seek-preview" style={{ left: `${Math.max(6, Math.min(94, pct))}%` }}>
+        <span className="desktop-seek-preview" style={{ left: `${Math.max(6, Math.min(94, initialPct))}%` }}>
           <strong>{formatClock(seek.time)}</strong><span> / {formatClock(duration)}</span>
         </span>
       )}
-      <Input aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps} />
+      <Input ref={inputRef} aria-label={tr("player.playbackProgress")} type="range" {...seek.inputProps} />
     </div>
   );
-}
+});
 
-function DesktopTimecode({ clock, previewStore, duration, active }: {
+const DesktopTimecode = memo(function DesktopTimecode({ clock, previewStore, duration, active }: {
   clock: PlaybackClock;
   previewStore: PreviewTimeStore;
   duration: number;
@@ -199,21 +235,326 @@ function DesktopTimecode({ clock, previewStore, duration, active }: {
       {formatClock(duration)}
     </span>
   );
-}
+});
 
-export default function PlayerControls({
+/** Isolated 1 Hz sleep timer subscriber so PlayerControls buttons do not re-render every second. */
+const PlayerSleepMenu = memo(function PlayerSleepMenu({
+  open,
+  onToggle,
+  onClose,
+  boxRef,
+  hideTriggerWhenOff = false,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  boxRef: RefObject<HTMLDivElement | null>;
+  hideTriggerWhenOff?: boolean;
+}) {
+  const sleep = useSleepTimer();
+  const [sleepCustom, setSleepCustom] = useState("");
+  const focusTrigger = () => {
+    boxRef.current?.querySelector<HTMLButtonElement>(".player-sleep-btn, .player-more-btn")?.focus();
+  };
+  if (hideTriggerWhenOff && !open && sleep.mode === "off") return null;
+  return (
+    <div className="player-speed-slot">
+      {(!hideTriggerWhenOff || sleep.mode !== "off") && (
+        <Button
+          className={`player-control player-sleep-btn ${open || sleep.mode !== "off" ? "is-on" : ""}`}
+          aria-label={tr("sleepTimer.title")}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-tooltip={sleep.mode === "countdown"
+            ? `${tr("sleepTimer.title")} · ${formatSleepRemaining(sleep.remainingMs)}`
+            : sleep.mode === "episode"
+              ? `${tr("sleepTimer.title")} · ${tr("sleepTimer.afterEpisode")}`
+              : tr("sleepTimer.title")}
+          onClick={onToggle}
+        >
+          <IMoon size={16} strokeWidth={1.7} />
+          {sleep.mode !== "off" && (
+            <span className="player-sleep-btn-label">
+              {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
+            </span>
+          )}
+        </Button>
+      )}
+      {open && (
+        <div
+          className="player-speed-menu player-popover-menu player-sleep-menu"
+          role="menu"
+          aria-label={tr("sleepTimer.title")}
+          onKeyDownCapture={(event) => {
+            if ((event.target as HTMLElement).tagName === "INPUT") {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+                focusTrigger();
+              }
+              return;
+            }
+            const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+            const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "Escape") {
+              event.preventDefault(); event.stopPropagation(); onClose();
+              focusTrigger();
+            } else if (event.key === "Tab") {
+              onClose();
+              focusTrigger();
+            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+              event.preventDefault(); event.stopPropagation();
+              const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+              entries[next]?.focus();
+            }
+          }}
+        >
+          <div className="player-popover-header">
+            <span className="player-popover-title">
+              <IMoon size={13} />
+              <span>{tr("sleepTimer.title")}</span>
+            </span>
+            {sleep.mode === "countdown" && (
+              <Button
+                type="button"
+                className="player-sleep-extend-btn"
+                onClick={() => {
+                  triggerHaptic("tap");
+                  extendSleepTimer(15);
+                }}
+              >
+                {tr("sleepTimer.extend15")}
+              </Button>
+            )}
+          </div>
+          <Button
+            role="menuitemradio"
+            aria-checked={sleep.mode === "off"}
+            onClick={() => {
+              clearSleepTimer();
+              onClose();
+              focusTrigger();
+            }}
+          >
+            <span>{tr("common.off")}</span>
+            {sleep.mode === "off" && <ICheck size={14} />}
+          </Button>
+          <Button
+            role="menuitemradio"
+            aria-checked={sleep.mode === "episode"}
+            onClick={() => {
+              setSleepTimerEndOfEpisode();
+              onClose();
+              focusTrigger();
+            }}
+          >
+            <span>{tr("sleepTimer.afterEpisode")}</span>
+            {sleep.mode === "episode" && <ICheck size={14} />}
+          </Button>
+          {SLEEP_TIMER_PRESETS.map((mins) => {
+            const checked = sleep.mode === "countdown" && sleep.durationMinutes === mins;
+            return (
+              <Button
+                key={mins}
+                role="menuitemradio"
+                aria-checked={checked}
+                onClick={() => {
+                  setSleepTimerMinutes(mins);
+                  onClose();
+                  focusTrigger();
+                }}
+              >
+                <span>{tr("sleepTimer.minutes", mins)}</span>
+                {checked && <ICheck size={14} />}
+              </Button>
+            );
+          })}
+          <div className="player-sleep-custom">
+            <Input
+              type="text"
+              inputMode="numeric"
+              aria-label={tr("sleepTimer.custom")}
+              placeholder={tr("sleepTimer.customPlaceholder")}
+              value={sleepCustom}
+              onChange={(e) => setSleepCustom(e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  const mins = Number(sleepCustom.trim());
+                  if (Number.isFinite(mins) && mins >= 1) {
+                    setSleepTimerMinutes(clampSleepMinutes(mins));
+                    setSleepCustom("");
+                    onClose();
+                    focusTrigger();
+                  }
+                }
+              }}
+              className="player-sleep-custom-input"
+            />
+            <Button
+              type="button"
+              disabled={!sleepCustom.trim() || Number(sleepCustom.trim()) < 1}
+              onClick={() => {
+                const mins = Number(sleepCustom.trim());
+                if (!Number.isFinite(mins) || mins < 1) return;
+                setSleepTimerMinutes(clampSleepMinutes(mins));
+                setSleepCustom("");
+                onClose();
+                focusTrigger();
+              }}
+              className="player-sleep-custom-apply"
+            >
+              {tr("sleepTimer.apply")}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const PlayerMoreMenu = memo(function PlayerMoreMenu({
+  open,
+  onToggle,
+  onClose,
+  onOpenSleep,
+  swipeEp,
+  onToggleSwipe,
+  onLock,
+  onOpenShortcuts,
+  boxRef,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onOpenSleep: () => void;
+  swipeEp: boolean;
+  onToggleSwipe?: () => void;
+  onLock: () => void;
+  onOpenShortcuts?: () => void;
+  boxRef: RefObject<HTMLDivElement | null>;
+}) {
+  const focusTrigger = () => {
+    boxRef.current?.querySelector<HTMLButtonElement>(".player-more-btn")?.focus();
+  };
+  return (
+    <div className="player-speed-slot">
+      <Button
+        className={`player-control player-more-btn ${open || swipeEp ? "is-on" : ""}`}
+        aria-label={tr("common.more")}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-tooltip={tr("common.more")}
+        onClick={onToggle}
+      >
+        <IMore size={18} strokeWidth={1.7} />
+      </Button>
+      {open && (
+        <div
+          className="player-speed-menu player-popover-menu player-more-menu"
+          role="menu"
+          aria-label={tr("common.more")}
+          onKeyDownCapture={(event) => {
+            const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"],[role="menuitemcheckbox"]')];
+            const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "Escape") {
+              event.preventDefault(); event.stopPropagation(); onClose();
+              focusTrigger();
+            } else if (event.key === "Tab") {
+              onClose();
+              focusTrigger();
+            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+              event.preventDefault(); event.stopPropagation();
+              const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+              entries[next]?.focus();
+            }
+          }}
+        >
+          {onToggleSwipe && (
+            <Button
+              role="menuitemcheckbox"
+              aria-checked={swipeEp}
+              onClick={() => {
+                onToggleSwipe();
+                onClose();
+                focusTrigger();
+              }}
+            >
+              <span className="inline-flex items-center gap-2"><IVertSwap size={15} /><span>{tr("player.swipeForEpisodes")}</span></span>
+              {swipeEp && <ICheck size={14} />}
+            </Button>
+          )}
+          <Button
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onLock();
+            }}
+          >
+            <span className="inline-flex items-center gap-2"><ILockF size={14} /><span>{tr("player.lockPlaybackControls")}</span></span>
+          </Button>
+          <Button
+            role="menuitem"
+            onClick={() => {
+              onOpenSleep();
+            }}
+          >
+            <span className="inline-flex items-center gap-2"><IMoon size={14} /><span>{tr("sleepTimer.title")}</span></span>
+          </Button>
+          {onOpenShortcuts && (
+            <Button
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onOpenShortcuts();
+              }}
+            >
+              <span className="inline-flex items-center gap-2"><IHelpCircle size={15} /><span>{tr("common.keyboardShortcuts")}</span></span>
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const PlayerControls = memo(function PlayerControls({
   videoFit, onVideoFit, paused, clock, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
   portraitDockVisible = false, portraitDocked = false, portraitDockBusy = false, pipVisible = false, pipActive = false, hasDock = false, dockInset = 0,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = tr("feed.next"), swipeEp = false, preferHevc = false,
   qualityOptions, activeQuality = null, qualityMode, qualityPillLabel, onSelectQuality, quickLines, onMenuOpenChange,
   onToggle, onSeek, onSeekInteraction, onScrubbingChange, onRate, onMute, onVolume, onLock, onTheater, onPortraitDock, onTogglePip, onFullscreen,
-  onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku,
+  tracks, onNext, onReplay, onToggleSwipe, onToggleQuality, onOpenLines, onOpenShortcuts, danmakuOn = false, onOpenDanmaku,
 }: Props) {
-  const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"speed" | "quality" | "line" | "sleep" | "more" | null>(null);
+  const [narrowBar, setNarrowBar] = useState(false);
   const speedOpen = openMenu === "speed";
   const qualityOpen = openMenu === "quality";
   const lineOpen = openMenu === "line";
+  const sleepOpen = openMenu === "sleep";
+  const moreOpen = openMenu === "more";
+  const toggleSleepMenu = useCallback(() => setOpenMenu((m) => (m === "sleep" ? null : "sleep")), []);
+  const toggleMoreMenu = useCallback(() => setOpenMenu((m) => (m === "more" ? null : "more")), []);
+  const openSleepFromMore = useCallback(() => setOpenMenu("sleep"), []);
+  const closeSleepMenu = useCallback(() => setOpenMenu(null), []);
   const boxRef = useRef<HTMLDivElement>(null);
+  const compactBar = hasDock || narrowBar;
+
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const w = el.clientWidth;
+      if (w > 0) setNarrowBar(w < 860);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const quickLinesRef = useRef(quickLines);
   quickLinesRef.current = quickLines;
   const onMenuOpenChangeRef = useRef(onMenuOpenChange);
@@ -235,12 +576,18 @@ export default function PlayerControls({
       ? ".player-speed"
       : openMenu === "quality"
         ? ".player-quality-btn"
-        : ".player-line-btn";
+        : openMenu === "sleep"
+          ? ".player-sleep-btn, .player-more-btn"
+          : openMenu === "more"
+            ? ".player-more-btn"
+            : ".player-line-btn";
     const closeMenu = () => {
       setOpenMenu(null);
       boxRef.current?.querySelector<HTMLButtonElement>(triggerSelector)?.focus();
     };
-    const frame = requestAnimationFrame(() => boxRef.current?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')?.focus());
+    const frame = requestAnimationFrame(() =>
+      boxRef.current?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"], [role="menuitem"], [role="menuitemcheckbox"]')?.focus(),
+    );
     const outside = (e: PointerEvent) => { if (!boxRef.current?.contains(e.target as Node)) setOpenMenu(null); };
     const isCovered = () => !boxRef.current || Boolean(boxRef.current.closest("[inert]"));
     const onEscape = (e: KeyboardEvent) => {
@@ -281,7 +628,7 @@ export default function PlayerControls({
   }, [visible, openMenu, showQuickLinePopover, hasDynamicQualities, isLegacyTwoQuality]);
 
   return (
-    <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${hasDock ? "has-dock" : ""} ${visible ? "" : "is-hidden"}`}
+    <div ref={boxRef} className={`desktop-controls ${fullscreen ? "is-fullscreen" : ""} ${hasDock ? "has-dock" : ""} ${compactBar ? "is-compact" : ""} ${visible ? "" : "is-hidden"}`}
       style={hasDock ? undefined : dockInset ? { right: dockInset } : undefined}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={event => {
@@ -305,6 +652,7 @@ export default function PlayerControls({
         <Button className="player-control primary-play" aria-label={paused ? tr("settings.group.playback") : tr("common.pause")} data-tooltip={paused ? tr("player.playSpace") : tr("player.pauseSpace")} onClick={onToggle}>
           {paused ? <IPlayF size={19} /> : <IPauseF size={18} />}
         </Button>
+        {tracks}
         {onReplay && (
           <Button className="player-control player-replay-btn" aria-label={tr("player.replay")} data-tooltip={`${tr("player.replay")} R`} onClick={onReplay}>
             <IRefresh size={17} strokeWidth={1.7} />
@@ -315,7 +663,7 @@ export default function PlayerControls({
             <INext size={18} strokeWidth={1.7} />
           </Button>
         )}
-        {onToggleSwipe && (
+        {!compactBar && onToggleSwipe && (
           <Button className={`player-control player-swipe-btn ${swipeEp ? "is-on" : ""}`} aria-label={tr("player.swipeForEpisodes")} aria-pressed={swipeEp}
             data-tooltip={`${tr("player.wheelOrKeyEpisodeSwitch")} · ${swipeEp ? tr("common.enabled") : tr("common.disabled")}`} onClick={onToggleSwipe}>
             <IVertSwap size={19} strokeWidth={1.7} />
@@ -464,12 +812,27 @@ export default function PlayerControls({
               onChange={(e) => onVolume(Number(e.target.value))} />
           </div>
         </div>
-        <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
-        {onOpenShortcuts && (
+        {!compactBar && (
+          <Button className="player-control player-lock-btn" aria-label={tr("player.lockPlaybackControls")} aria-pressed={false} data-tooltip={tr("player.lockPlaybackControls")} onClick={onLock}><ILockF size={18} /></Button>
+        )}
+        <PlayerSleepMenu open={sleepOpen} onToggle={toggleSleepMenu} onClose={closeSleepMenu} boxRef={boxRef} hideTriggerWhenOff={compactBar} />
+        {compactBar ? (
+          <PlayerMoreMenu
+            open={moreOpen}
+            onToggle={toggleMoreMenu}
+            onClose={closeSleepMenu}
+            onOpenSleep={openSleepFromMore}
+            swipeEp={swipeEp}
+            onToggleSwipe={onToggleSwipe}
+            onLock={onLock}
+            onOpenShortcuts={onOpenShortcuts}
+            boxRef={boxRef}
+          />
+        ) : fullscreen && onOpenShortcuts ? (
           <Button className="player-control player-shortcuts-btn" aria-label={tr("common.keyboardShortcuts")} data-tooltip={`${tr("common.keyboardShortcuts")} ?`} onClick={onOpenShortcuts}>
             <IHelpCircle size={18} strokeWidth={1.7} />
           </Button>
-        )}
+        ) : null}
         <span className="player-control-sep" aria-hidden="true" />
         <VideoFitButton fit={videoFit} onChange={onVideoFit} />
         {!fullscreen && !portraitDocked && onTheater && (
@@ -507,4 +870,6 @@ export default function PlayerControls({
       </div>
     </div>
   );
-}
+});
+
+export default PlayerControls;

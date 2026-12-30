@@ -4,6 +4,7 @@ import { applyIncomingSourceOrganization } from "../shared/lan/merge";
 import type { LanSyncPayload } from "../shared/lan/types";
 import { mergeContentPreferences } from "../shared/model/contentPreferences";
 import { setAutoLine } from "../shared/network/autoLine";
+import { mergeIncomingDanmakuConfig } from "../features/danmaku/danmakuStore";
 import { mergeSourceLibraryBuckets, mergeSyncedLibrary } from "./library";
 import { setPlaybackPreferences } from "./preferences";
 
@@ -108,11 +109,35 @@ export async function applyTvLanSyncPayload(
     }
   }
 
+  if (payload.danmakuConfig) {
+    const dmRes = mergeIncomingDanmakuConfig(payload.danmakuConfig, options?.installedSourceIds);
+    if (dmRes.changed) {
+      parts.push(tr("lan.danmakuSynced"));
+    }
+  }
+
   const pb = payload.playbackPrefs;
   if (pb) {
+    const patch: Parameters<typeof setPlaybackPreferences>[0] = {};
     if (typeof pb.preferHevc === "boolean") {
+      patch.quality = pb.preferHevc ? "hevc" : "main";
+    }
+    if (typeof pb.skipIntroSecs === "number" && Number.isFinite(pb.skipIntroSecs)) {
+      patch.skipIntroSecs = pb.skipIntroSecs;
+    }
+    if (typeof pb.skipOutroSecs === "number" && Number.isFinite(pb.skipOutroSecs)) {
+      patch.skipOutroSecs = pb.skipOutroSecs;
+    }
+    if (typeof pb.hlsAdFilter === "boolean") {
+      patch.hlsAdFilter = pb.hlsAdFilter;
+      void api.hlsAdFilterSet(pb.hlsAdFilter).catch(() => {});
+    }
+    if (typeof pb.autoplayNext === "boolean") {
+      patch.autoplayNext = pb.autoplayNext;
+    }
+    if (Object.keys(patch).length > 0) {
       try {
-        setPlaybackPreferences({ quality: pb.preferHevc ? "hevc" : "main" });
+        setPlaybackPreferences(patch);
         prefsApplied = true;
       } catch { /* keep playback responsive on storage failure */ }
     }
@@ -127,6 +152,19 @@ export async function applyTvLanSyncPayload(
     } else if (activeLine) {
       await api.lineSet(activeLine).catch(() => {});
       prefsApplied = true;
+    }
+  }
+
+  if (payload.networkProxy) {
+    const px = payload.networkProxy;
+    if (px.mode === "system" || px.mode === "off" || (px.mode === "custom" && px.url?.trim())) {
+      await api
+        .proxySet(px.mode, px.mode === "custom" ? (px.url?.trim() || "") : "")
+        .then(() => {
+          window.dispatchEvent(new Event("hg:proxy-changed"));
+          parts.push(tr("lan.proxySynced"));
+        })
+        .catch(() => {});
     }
   }
 

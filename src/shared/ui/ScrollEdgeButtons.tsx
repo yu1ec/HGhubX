@@ -20,6 +20,8 @@ const EDGE_THRESHOLD_PX = 160;
 const IDLE_HIDE_MS = 2500;
 const HIDE_REARM_THROTTLE_MS = 250;
 
+const REACTIVATION_MEASURE_DELAY_MS = 240;
+
 type EdgeMetrics = {
   scrollable: boolean;
   canTop: boolean;
@@ -90,6 +92,7 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
   const boundRef = useRef<{
     el: HTMLElement;
     scheduleMeasure: () => void;
+    scheduleDeferredMeasure: () => void;
     cancelRafs: () => void;
     dispose: () => void;
   } | null>(null);
@@ -160,8 +163,9 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     }
 
     // Reuse listeners and observers across tab switches while the scroll container stays mounted.
+    // Defer re-measurement past the 210ms tab slide so returning tabs skip Frame 1 layout reads.
     if (boundRef.current && boundRef.current.el === el) {
-      if (dirtyRef.current) boundRef.current.scheduleMeasure();
+      if (dirtyRef.current) boundRef.current.scheduleDeferredMeasure();
       return;
     }
 
@@ -170,6 +174,7 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     let measureRafId: number | null = null;
     let scrollRafId: number | null = null;
     let childDebounceTimer: number | null = null;
+    let deferredMeasureTimer: number | null = null;
     let lastMetrics: EdgeMetrics = EMPTY_METRICS;
     let lastMaxScroll = 0;
     let lastMinOverflow = MIN_OVERFLOW_PX;
@@ -186,6 +191,10 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
       if (childDebounceTimer !== null) {
         window.clearTimeout(childDebounceTimer);
         childDebounceTimer = null;
+      }
+      if (deferredMeasureTimer !== null) {
+        window.clearTimeout(deferredMeasureTimer);
+        deferredMeasureTimer = null;
       }
     };
 
@@ -209,11 +218,27 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
         dirtyRef.current = true;
         return;
       }
+      if (deferredMeasureTimer !== null) {
+        window.clearTimeout(deferredMeasureTimer);
+        deferredMeasureTimer = null;
+      }
       if (measureRafId !== null) return;
       measureRafId = window.requestAnimationFrame(() => {
         measureRafId = null;
         updateMetrics();
       });
+    };
+
+    const scheduleDeferredMeasure = () => {
+      if (!activeRef.current) {
+        dirtyRef.current = true;
+        return;
+      }
+      if (deferredMeasureTimer !== null || measureRafId !== null) return;
+      deferredMeasureTimer = window.setTimeout(() => {
+        deferredMeasureTimer = null;
+        if (activeRef.current && dirtyRef.current) scheduleMeasure();
+      }, REACTIVATION_MEASURE_DELAY_MS);
     };
 
     const onScroll = () => {
@@ -328,6 +353,7 @@ export function ScrollEdgeButtons({ target, active = true, inset = "page" }: Scr
     boundRef.current = {
       el,
       scheduleMeasure,
+      scheduleDeferredMeasure,
       cancelRafs,
       dispose: () => {
         el.removeEventListener("scroll", onScroll);

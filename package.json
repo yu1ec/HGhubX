@@ -1,7 +1,7 @@
 {
   "name": "pghugx",
   "private": true,
-  "version": "3.9.3+pg.1",
+  "version": "3.10.4+pg.1",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
@@ -58,7 +58,6 @@
     "test:category-hitbox": "node scripts/test-category-hitbox.mjs"
   },
   "dependencies": {
-    "@material/material-color-utilities": "0.4.0",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-clipboard-manager": "2.5.0",
     "clsx": "2.1.1",

@@ -213,6 +213,10 @@ html[data-legacy-flex-gap] .playback-settings-list > * + * { margin-top:10px; }
 html[data-legacy-flex-gap] .ios-settings-row > * + *,
 html[data-legacy-flex-gap] .playback-setting-row > * + *,
 html[data-legacy-flex-gap] .playback-setting-fit-row > * + * { margin-left:10px; }
+html[data-legacy-flex-gap] .ios-settings-row.ios-select-row,
+html[data-legacy-flex-gap] .ios-settings-row.ios-skip-seconds-row { grid-gap:10px 12px !important; gap:10px 12px !important; }
+html[data-legacy-flex-gap] .ios-settings-row.ios-select-row > * + *,
+html[data-legacy-flex-gap] .ios-settings-row.ios-skip-seconds-row > * + * { margin-left:0; }
 html[data-legacy-flex-gap] .playback-setting-rate-row > .playback-setting-rates { margin-left:0; margin-top:8px; }
 @media(max-width:339px) {
   html[data-legacy-flex-gap] .playback-setting-fit-row > .playback-setting-size { margin-left:0; margin-top:8px; }

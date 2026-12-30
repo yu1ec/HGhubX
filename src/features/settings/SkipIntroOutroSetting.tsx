@@ -109,7 +109,7 @@ function SkipSecondsRow({
 
 /** Settings-only custom intro/outro skip controls. */
 export default function SkipIntroOutroSetting() {
-  const { skipIntroSecs, setSkipIntroSecs, skipOutroSecs, setSkipOutroSecs } = usePreferences();
+  const { autoplayMode, skipIntroSecs, setSkipIntroSecs, skipOutroSecs, setSkipOutroSecs } = usePreferences();
   return (
     <>
       <SkipSecondsRow
@@ -124,7 +124,7 @@ export default function SkipIntroOutroSetting() {
       />
       <SkipSecondsRow
         title={tr("settings.skipOutro")}
-        subtitle={skipOutroSecs > 0
+        subtitle={autoplayMode === "off" ? tr("feed.autoplay.outroDisabled") : skipOutroSecs > 0
           ? tr("settings.advanceToNextEpisodeSBefore", skipOutroSecs)
           : tr("settings.autoAdvanceNearEpisodeEnd0s")}
         value={skipOutroSecs}

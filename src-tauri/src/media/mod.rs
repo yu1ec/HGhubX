@@ -14,7 +14,7 @@ use tauri::http::Response;
 
 #[cfg(test)]
 pub(crate) use response::fixture_response;
-use hls::{dec, load_playlist};
+use hls::load_playlist;
 pub(crate) use hls::rewrite_playlist;
 use image::load_image;
 pub(crate) use segment::{get_cached_segment, is_cached_segment, load_segment, load_segment_raw, load_segment_raw_with_unwrap};
@@ -38,7 +38,7 @@ pub const LOCAL_ORIGIN: &str = "hg://localhost";
 /// 清空封面 / 播放列表 / Key / 分片与直链范围内存缓存
 pub fn clear_caches() { clear_stream_caches(); image::clear_cache(); }
 pub fn clear_stream_caches() {
-    crate::media_prefetch::clear();
+    crate::media_flv::close_all(); crate::media_prefetch::clear();
     crate::media_referer::clear();
     crate::media_cenc::clear_cache();
     hls::clear_cache();
@@ -82,22 +82,7 @@ pub async fn handle(path: &str, query: &str, origin: &str, range: Option<&str>) 
 }
 
 pub(crate) async fn handle_body(path: &str, query: &str, origin: &str, range: Option<&str>) -> Response<MediaBody> {
-    let (mut raw_u, mut preheat, mut skip_init, mut stop_prefetch) = (None, false, false, false);
-    for kv in query.split('&') {
-        if raw_u.is_none() {
-            if let Some(u) = kv.strip_prefix("u=") {
-                raw_u = Some(u);
-                continue;
-            }
-        }
-        match kv {
-            "preheat=1" => preheat = true,
-            "skip_init=1" => skip_init = true,
-            "stop_prefetch=1" => stop_prefetch = true,
-            _ => {}
-        }
-    }
-    let target = raw_u.map(dec).unwrap_or_default();
+    let (target, preheat, skip_init, stop_prefetch) = crate::media_range::parse_route_query(query);
     if target.is_empty() {
         return respond_body(400, "text/plain", MediaBody::Static(b"missing u"), "no-store");
     }
@@ -154,7 +139,7 @@ mod tests {
     async fn live_play_chain() {
         let url = crate::env::var("TEST_HLS_URL").expect("需要设置 HGHUBX_TEST_HLS_URL");
         println!("play url: {}", &url[..url.len().min(90)]);
-        let (_, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
+        let (_, _, bytes) = fetch_bytes(&url).await.expect("fetch playlist");
         let text = String::from_utf8_lossy(&bytes);
         println!(
             "raw playlist len={} head={}",

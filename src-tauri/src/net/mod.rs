@@ -50,8 +50,10 @@ impl Default for LineConfig {
 }
 
 static BASE: Lazy<RwLock<LineConfig>> = Lazy::new(|| RwLock::new(LineConfig::default()));
-/// 线路配置落盘位置（应用数据目录/line.json），由 [`bind_base`] 在启动时绑定。
-static BASE_FILE: Lazy<RwLock<Option<PathBuf>>> = Lazy::new(|| RwLock::new(None));
+#[derive(Default)]
+struct LineFileState { path: Option<PathBuf>, doc: Option<serde_json::Value> }
+/// 线路配置落盘位置与内存缓存（应用数据目录/line.json），由 [`bind_base`] 在启动时绑定。
+static BASE_FILE: Lazy<RwLock<LineFileState>> = Lazy::new(|| RwLock::new(LineFileState::default()));
 
 static CLIENT_GENERATION: AtomicU64 = AtomicU64::new(0);
 // Rebuilding HTTP clients for a probe does not change the media transport.

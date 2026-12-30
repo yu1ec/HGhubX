@@ -33,7 +33,7 @@
   box-shadow:0 0 0 4px rgb(255 255 255 / .24), 0 2px 8px rgb(0 0 0 / .6);
 }
 .post-player-time { flex:none; white-space:nowrap; font-size:11px; font-variant-numeric:tabular-nums; }
-.post-player[data-scrubbing=true] .post-player-time { color:#fff; font-weight:700; }
+.post-player[data-scrubbing=true] .post-player-time { color:#fff; font-weight:var(--hg-fw-700, 700); }
 .post-player-actions { display:flex; align-items:center; justify-content:space-between; gap:0; }
 .post-player-actions>.ios-button {
   display:flex; align-items:center; justify-content:center; flex:0 1 44px;

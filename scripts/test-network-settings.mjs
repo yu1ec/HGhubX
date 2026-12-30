@@ -78,6 +78,8 @@ try {
           }],
         };
         if (command === "tv_peer_list" || command === "lan_list_peers" || command === "lan_discover_refresh" || command === "lan_unpair_peer" || command === "source_cookie_list_all") return [];
+        if (command === "source_icons_cached") return {};
+        if (command === "source_icon_get") return null;
         if (command === "lan_get_config") return { deviceId: "settings-fixture", deviceName: "Fixture Device", allowBackground: false };
         if (command === "lan_session_update_config") return { deviceId: "settings-fixture", deviceName: args.deviceName || "Fixture Device", allowBackground: Boolean(args.allowBackground) };
         if (command === "lan_session_start") {

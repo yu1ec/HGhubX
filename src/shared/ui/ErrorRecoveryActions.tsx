@@ -93,40 +93,39 @@ export function ErrorRecoveryActions({
     } : undefined);
   };
 
-  const siteAccessButton = siteAccessSourceId ? (
-    <Button
-      key="site-access"
-      type="button"
-      variant={siteAccessRecommended ? "primary" : undefined}
-      data-site-access-primary={siteAccessRecommended ? "true" : undefined}
-      data-recovery-wide="true"
-      disabled={disabled}
-      className={siteAccessRecommended ? primarySiteAccessClass : btnClass}
-      onClick={handleOpenSiteAccess}
-    >
-      {siteAccessRecommended ? tr("source.completeSiteVerification") : tr("source.siteAccess")}
-    </Button>
-  ) : null;
+  type RecoveryAction = {
+    key: string;
+    label: string;
+    primary?: boolean;
+    onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+  };
 
-  const actions = [
-    siteAccessRecommended ? siteAccessButton : null,
-    !siteAccessOnly && canSwitchLines ? (
-      <Button key="switch-line" type="button" disabled={disabled} className={btnClass} onClick={openLinePicker}>
-        {tr("common.switchLine")}
-      </Button>
-    ) : null,
-    !siteAccessOnly && canSwitchSources ? (
-      <Button key="switch-source" type="button" disabled={disabled} className={btnClass} onClick={openSourceSwitcher}>
-        {tr("common.switchSource")}
-      </Button>
-    ) : null,
-    !siteAccessRecommended ? siteAccessButton : null,
-    !siteAccessOnly ? (
-      <Button key="proxy-settings" type="button" disabled={disabled} className={btnClass} onClick={openProxySettings}>
-        {tr("app.proxySettings")}
-      </Button>
-    ) : null,
-  ].filter(Boolean);
+  const siteAccessAction: RecoveryAction | null = siteAccessSourceId
+    ? {
+        key: "site-access",
+        label: siteAccessRecommended ? tr("source.completeSiteVerification") : tr("source.siteAccess"),
+        primary: siteAccessRecommended,
+        onClick: handleOpenSiteAccess,
+      }
+    : null;
+
+  const actions: RecoveryAction[] = [
+    siteAccessRecommended ? siteAccessAction : null,
+    !siteAccessOnly && canSwitchLines
+      ? { key: "switch-line", label: tr("common.switchLine"), onClick: openLinePicker }
+      : null,
+    !siteAccessOnly && canSwitchSources
+      ? { key: "switch-source", label: tr("common.switchSource"), onClick: openSourceSwitcher }
+      : null,
+    !siteAccessRecommended ? siteAccessAction : null,
+    !siteAccessOnly
+      ? { key: "proxy-settings", label: tr("app.proxySettings"), onClick: openProxySettings }
+      : null,
+  ].filter((item): item is RecoveryAction => item !== null);
+
+  // In a 3-item 2-column overlay grid, span exactly one edge button (first when
+  // site verification is primary, otherwise last) so no row has an orphan half slot.
+  const wideIndex = actions.length === 3 ? (siteAccessRecommended ? 0 : actions.length - 1) : -1;
 
   return (
     <div
@@ -136,9 +135,22 @@ export function ErrorRecoveryActions({
       data-variant={variant}
       data-compact={compact ? "true" : undefined}
       data-count={actions.length}
-      className={`hg-recovery-actions flex flex-wrap items-center justify-center gap-2 ${className}`.trim()}
+      className={`hg-recovery-actions ${className}`.trim()}
     >
-      {actions}
+      {actions.map((item, index) => (
+        <Button
+          key={item.key}
+          type="button"
+          variant={item.primary ? "primary" : undefined}
+          data-site-access-primary={item.primary ? "true" : undefined}
+          data-recovery-wide={index === wideIndex ? "true" : undefined}
+          disabled={disabled}
+          className={item.primary ? primarySiteAccessClass : btnClass}
+          onClick={item.onClick}
+        >
+          {item.label}
+        </Button>
+      ))}
     </div>
   );
 }

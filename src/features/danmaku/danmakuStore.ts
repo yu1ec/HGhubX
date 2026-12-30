@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { isMobile } from "../../shared/api/api";
 import type { DanmakuEpisodeOption, DanmakuServer } from "../../shared/api/types";
+import type { LanSyncDanmakuConfig } from "../../shared/lan/types";
 import { readStorage, STORAGE_KEYS } from "../../shared/storage/storage";
 
 export type DanmakuAutoMatchMode = "selected" | "all";
@@ -9,6 +10,8 @@ export type DanmakuSpeed = 0.6 | 1 | 1.35 | 1.7;
 export type DanmakuMaxDensity = 25 | 50 | 80 | 120 | 0;
 
 export type DanmakuConfig = {
+  /** Last user-modification timestamp (ms); 0 indicates an untouched default config. */
+  updatedAt: number;
   enabled: boolean;
   autoMatchMode: DanmakuAutoMatchMode;
   autoLoadSources: Record<string, boolean>;
@@ -46,6 +49,7 @@ function defaultFontSize(): number {
 }
 
 export const DEFAULT_DANMAKU_CONFIG: DanmakuConfig = {
+  updatedAt: 0,
   enabled: true,
   autoMatchMode: "selected",
   autoLoadSources: {},
@@ -114,7 +118,13 @@ function normalizeConfig(raw: unknown): DanmakuConfig {
   const rawArea = Number(o.area);
   const rawSpeed = Number(o.speed);
   const rawMax = Number(o.maxOnScreen);
+  const rawUpdatedAt = Number(o.updatedAt);
+  const hasExistingData = servers.length > 0 || blockedKeywords.length > 0 || Object.keys(autoLoadSources).length > 0;
+  const updatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0
+    ? Math.floor(rawUpdatedAt)
+    : (hasExistingData ? 1 : 0);
   return {
+    updatedAt,
     enabled: o.enabled !== false,
     autoMatchMode: o.autoMatchMode === "all" ? "all" : "selected",
     autoLoadSources,
@@ -199,7 +209,7 @@ export function useDanmakuConfig(): DanmakuConfig {
 }
 
 export function updateDanmakuConfig(patch: Partial<DanmakuConfig>): void {
-  persistConfig(normalizeConfig({ ...currentConfig, ...patch }));
+  persistConfig(normalizeConfig({ ...currentConfig, ...patch, updatedAt: Date.now() }));
 }
 
 export function setSourceDanmakuAutoLoad(sourceId: string, enabled: boolean): void {
@@ -207,6 +217,7 @@ export function setSourceDanmakuAutoLoad(sourceId: string, enabled: boolean): vo
   if (!id) return;
   persistConfig({
     ...currentConfig,
+    updatedAt: Date.now(),
     autoLoadSources: { ...currentConfig.autoLoadSources, [id]: enabled },
   });
 }
@@ -225,7 +236,7 @@ export function createDanmakuServerId(): string {
 export function addDanmakuServer(server: Omit<DanmakuServer, "id"> & { id?: string }): DanmakuServer | null {
   const normalized = normalizeServer({ ...server, id: server.id || createDanmakuServerId() });
   if (!normalized) return null;
-  persistConfig({ ...currentConfig, servers: [...currentConfig.servers, normalized] });
+  persistConfig({ ...currentConfig, updatedAt: Date.now(), servers: [...currentConfig.servers, normalized] });
   return normalized;
 }
 
@@ -235,11 +246,11 @@ export function updateDanmakuServer(id: string, patch: Partial<Omit<DanmakuServe
     const merged = normalizeServer({ ...srv, ...patch, id });
     return merged ?? srv;
   });
-  persistConfig({ ...currentConfig, servers: next });
+  persistConfig({ ...currentConfig, updatedAt: Date.now(), servers: next });
 }
 
 export function removeDanmakuServer(id: string): void {
-  persistConfig({ ...currentConfig, servers: currentConfig.servers.filter((srv) => srv.id !== id) });
+  persistConfig({ ...currentConfig, updatedAt: Date.now(), servers: currentConfig.servers.filter((srv) => srv.id !== id) });
 }
 
 export function moveDanmakuServer(id: string, delta: -1 | 1): void {
@@ -249,7 +260,220 @@ export function moveDanmakuServer(id: string, delta: -1 | 1): void {
   const list = [...currentConfig.servers];
   const [item] = list.splice(idx, 1);
   list.splice(nextIdx, 0, item);
-  persistConfig({ ...currentConfig, servers: list });
+  persistConfig({ ...currentConfig, updatedAt: Date.now(), servers: list });
+}
+
+function normalizedServerUrlKey(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+/** Export danmaku servers & filter rules for encrypted LAN sync (keeps device-local font size/style). */
+export function exportDanmakuConfigForLan(installedSourceIds?: Iterable<string>): LanSyncDanmakuConfig {
+  const cfg = currentConfig;
+  const allowed = installedSourceIds ? new Set(installedSourceIds) : null;
+  const autoLoadSources: Record<string, boolean> = {};
+  for (const [sid, val] of Object.entries(cfg.autoLoadSources)) {
+    if (typeof val === "boolean" && (!allowed || allowed.has(sid))) {
+      autoLoadSources[sid] = val;
+    }
+  }
+  return {
+    updatedAt: cfg.updatedAt,
+    enabled: cfg.enabled,
+    autoMatchMode: cfg.autoMatchMode,
+    ...(Object.keys(autoLoadSources).length > 0 ? { autoLoadSources } : {}),
+    servers: cfg.servers.map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+      ...(s.token ? { token: s.token } : {}),
+      allowLocalHttp: s.allowLocalHttp,
+      enabled: s.enabled,
+    })),
+    mergeDuplicates: cfg.mergeDuplicates,
+    blockTop: cfg.blockTop,
+    blockBottom: cfg.blockBottom,
+    blockScroll: cfg.blockScroll,
+    blockColor: cfg.blockColor,
+    blockedKeywords: [...cfg.blockedKeywords],
+  };
+}
+
+export type DanmakuLanMergeResult = {
+  addedServers: number;
+  updatedServers: number;
+  addedKeywords: number;
+  changed: boolean;
+};
+
+/** Upsert a single danmaku server (e.g. pushed from LAN browser page) by normalized URL. */
+export function mergeSingleDanmakuServer(
+  raw: Omit<DanmakuServer, "id"> & { id?: string },
+): { added: boolean; server: DanmakuServer } | null {
+  const normalized = normalizeServer({ ...raw, id: raw.id || createDanmakuServerId() });
+  if (!normalized) return null;
+  const targetKey = normalizedServerUrlKey(normalized.url);
+  const existingIdx = currentConfig.servers.findIndex((s) => normalizedServerUrlKey(s.url) === targetKey);
+  if (existingIdx >= 0) {
+    const prev = currentConfig.servers[existingIdx];
+    const updated: DanmakuServer = {
+      ...prev,
+      name: normalized.name,
+      url: normalized.url,
+      ...(normalized.token ? { token: normalized.token } : prev.token ? { token: prev.token } : {}),
+      allowLocalHttp: normalized.allowLocalHttp,
+      enabled: normalized.enabled,
+    };
+    const nextServers = [...currentConfig.servers];
+    nextServers[existingIdx] = updated;
+    persistConfig({ ...currentConfig, updatedAt: Date.now(), servers: nextServers });
+    return { added: false, server: updated };
+  }
+  const usedIds = new Set(currentConfig.servers.map((s) => s.id));
+  const id = usedIds.has(normalized.id) ? createDanmakuServerId() : normalized.id;
+  const inserted = { ...normalized, id };
+  persistConfig({ ...currentConfig, updatedAt: Date.now(), servers: [...currentConfig.servers, inserted] });
+  return { added: true, server: inserted };
+}
+
+/** Merge incoming LAN danmaku servers & filter rules without clobbering device-local font size/style. */
+export function mergeIncomingDanmakuConfig(
+  incoming: LanSyncDanmakuConfig | null | undefined,
+  installedSourceIds?: Iterable<string>,
+): DanmakuLanMergeResult {
+  if (!incoming || typeof incoming !== "object") {
+    return { addedServers: 0, updatedServers: 0, addedKeywords: 0, changed: false };
+  }
+  const local = currentConfig;
+  const incomingUpdatedAt = typeof incoming.updatedAt === "number" && Number.isFinite(incoming.updatedAt) && incoming.updatedAt > 0
+    ? Math.floor(incoming.updatedAt)
+    : (Array.isArray(incoming.servers) && incoming.servers.length > 0 ? 1 : 0);
+  const incomingIsNewer =
+    incomingUpdatedAt > local.updatedAt ||
+    (local.updatedAt === 0 && Array.isArray(incoming.servers) && incoming.servers.length > 0);
+
+  let addedServers = 0;
+  let updatedServers = 0;
+  const nextServers = local.servers.map((s) => ({ ...s }));
+  const byUrl = new Map<string, number>();
+  const usedIds = new Set<string>();
+  nextServers.forEach((s, idx) => {
+    byUrl.set(normalizedServerUrlKey(s.url), idx);
+    usedIds.add(s.id);
+  });
+
+  for (const raw of Array.isArray(incoming.servers) ? incoming.servers : []) {
+    const clean = normalizeServer({ ...raw, id: raw.id || createDanmakuServerId() });
+    if (!clean) continue;
+    const key = normalizedServerUrlKey(clean.url);
+    const existingIdx = byUrl.get(key);
+    if (existingIdx !== undefined) {
+      const prev = nextServers[existingIdx];
+      const shouldUpdateFields = incomingIsNewer || (!prev.token && Boolean(clean.token));
+      if (shouldUpdateFields) {
+        const nextItem: DanmakuServer = {
+          ...prev,
+          name: incomingIsNewer ? clean.name : prev.name,
+          url: incomingIsNewer ? clean.url : prev.url,
+          ...(clean.token ? { token: clean.token } : prev.token ? { token: prev.token } : {}),
+          allowLocalHttp: incomingIsNewer ? clean.allowLocalHttp : prev.allowLocalHttp,
+          enabled: incomingIsNewer ? clean.enabled : prev.enabled,
+        };
+        const changedItem =
+          nextItem.name !== prev.name ||
+          nextItem.url !== prev.url ||
+          nextItem.token !== prev.token ||
+          nextItem.allowLocalHttp !== prev.allowLocalHttp ||
+          nextItem.enabled !== prev.enabled;
+        if (changedItem) {
+          nextServers[existingIdx] = nextItem;
+          updatedServers += 1;
+        }
+      }
+    } else if (nextServers.length < 32) {
+      const id = usedIds.has(clean.id) ? createDanmakuServerId() : clean.id;
+      usedIds.add(id);
+      const inserted = { ...clean, id };
+      byUrl.set(key, nextServers.length);
+      nextServers.push(inserted);
+      addedServers += 1;
+    }
+  }
+
+  const seenKw = new Set(local.blockedKeywords.map((k) => k.toLowerCase()));
+  const nextKeywords = [...local.blockedKeywords];
+  let addedKeywords = 0;
+  for (const rawKw of Array.isArray(incoming.blockedKeywords) ? incoming.blockedKeywords : []) {
+    const kw = typeof rawKw === "string" ? rawKw.trim() : "";
+    if (!kw) continue;
+    const lower = kw.toLowerCase();
+    if (!seenKw.has(lower) && nextKeywords.length < MAX_KEYWORDS) {
+      seenKw.add(lower);
+      nextKeywords.push(kw);
+      addedKeywords += 1;
+    }
+  }
+
+  const allowedSources = installedSourceIds ? new Set(installedSourceIds) : null;
+  const nextAutoLoad = { ...local.autoLoadSources };
+  let autoLoadChanged = false;
+  if (incoming.autoLoadSources && typeof incoming.autoLoadSources === "object") {
+    for (const [sid, val] of Object.entries(incoming.autoLoadSources)) {
+      if (typeof val !== "boolean" || !sid.trim()) continue;
+      if (allowedSources && !allowedSources.has(sid)) continue;
+      if (incomingIsNewer || !(sid in nextAutoLoad)) {
+        if (nextAutoLoad[sid] !== val) {
+          nextAutoLoad[sid] = val;
+          autoLoadChanged = true;
+        }
+      }
+    }
+  }
+
+  let scalarChanged = false;
+  const nextCfg: DanmakuConfig = {
+    ...local,
+    updatedAt: Math.max(local.updatedAt, incomingUpdatedAt),
+    servers: nextServers,
+    blockedKeywords: nextKeywords,
+    autoLoadSources: nextAutoLoad,
+  };
+  if (incomingIsNewer) {
+    if (typeof incoming.enabled === "boolean" && nextCfg.enabled !== incoming.enabled) {
+      nextCfg.enabled = incoming.enabled;
+      scalarChanged = true;
+    }
+    if ((incoming.autoMatchMode === "selected" || incoming.autoMatchMode === "all") && nextCfg.autoMatchMode !== incoming.autoMatchMode) {
+      nextCfg.autoMatchMode = incoming.autoMatchMode;
+      scalarChanged = true;
+    }
+    if (typeof incoming.mergeDuplicates === "boolean" && nextCfg.mergeDuplicates !== incoming.mergeDuplicates) {
+      nextCfg.mergeDuplicates = incoming.mergeDuplicates;
+      scalarChanged = true;
+    }
+    if (typeof incoming.blockTop === "boolean" && nextCfg.blockTop !== incoming.blockTop) {
+      nextCfg.blockTop = incoming.blockTop;
+      scalarChanged = true;
+    }
+    if (typeof incoming.blockBottom === "boolean" && nextCfg.blockBottom !== incoming.blockBottom) {
+      nextCfg.blockBottom = incoming.blockBottom;
+      scalarChanged = true;
+    }
+    if (typeof incoming.blockScroll === "boolean" && nextCfg.blockScroll !== incoming.blockScroll) {
+      nextCfg.blockScroll = incoming.blockScroll;
+      scalarChanged = true;
+    }
+    if (typeof incoming.blockColor === "boolean" && nextCfg.blockColor !== incoming.blockColor) {
+      nextCfg.blockColor = incoming.blockColor;
+      scalarChanged = true;
+    }
+  }
+
+  const changed = addedServers > 0 || updatedServers > 0 || addedKeywords > 0 || autoLoadChanged || scalarChanged;
+  if (changed) {
+    persistConfig(normalizeConfig(nextCfg));
+  }
+  return { addedServers, updatedServers, addedKeywords, changed };
 }
 
 export function danmakuSeriesKey(sourceId: string, videoId: number): string {

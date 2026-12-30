@@ -327,10 +327,10 @@ export default function QuickLanguageBar({
   const missingLabel = missingCode ? formatLocaleOptionSummary(getLocaleMeta(missingCode)) : "";
   const activeEnglish = catalog.activeMeta.englishName || catalog.activeMeta.label;
   const activeNative = catalog.activeMeta.label || activeEnglish;
-  const activeNativeDistinct =
-    catalog.activeMeta.label &&
-    catalog.activeMeta.label.toLowerCase() !== activeEnglish.toLowerCase()
-      ? catalog.activeMeta.label
+  const activeEnglishDistinct =
+    activeEnglish &&
+    activeEnglish.toLowerCase() !== activeNative.toLowerCase()
+      ? activeEnglish
       : "";
 
   const rootClass = [
@@ -379,8 +379,8 @@ export default function QuickLanguageBar({
           }}
         >
           <IGlobe size={16} className="qlb-globe" />
-          <span className="qlb-label">{isTvSurface ? activeNative : activeEnglish}</span>
-          {!isTvSurface && activeNativeDistinct && <span className="qlb-native-tag">{activeNativeDistinct}</span>}
+          <span className="qlb-label">{activeNative}</span>
+          {!isTvSurface && activeEnglishDistinct && <span className="qlb-native-tag">{activeEnglishDistinct}</span>}
           {showPillCoverage && <span className="qlb-badge qlb-badge-cov">{activeCoverage}%</span>}
           {showRestoreCue && <span className="qlb-restore-dot" aria-hidden="true" />}
           <IChevronUp size={15} className={open ? "qlb-chevron is-open" : "qlb-chevron"} />
@@ -463,10 +463,11 @@ export default function QuickLanguageBar({
               const isRecommended = catalog.recommendedLocale === meta.code && !isCurrent;
               const cov = meta.coverage;
               const hasPartial = typeof cov === "number" && Number.isFinite(cov) && cov < 100;
-              const englishName = meta.englishName || meta.label || meta.code;
-              const indexLetter = getLocaleIndexLetter(englishName, meta.code);
+              const primaryName = meta.label || meta.englishName || meta.code;
+              const englishName = meta.englishName || "";
+              const indexLetter = getLocaleIndexLetter(englishName, meta.code, meta.label);
               const subParts = [
-                meta.label && meta.label.toLowerCase() !== englishName.toLowerCase() ? meta.label : "",
+                englishName && englishName.toLowerCase() !== primaryName.toLowerCase() ? englishName : "",
                 meta.code,
               ].filter(Boolean);
               return (
@@ -483,7 +484,7 @@ export default function QuickLanguageBar({
                   <span className="qlb-index" aria-hidden="true">{indexLetter}</span>
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
-                      <span>{englishName}</span>
+                      <span>{primaryName}</span>
                       {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("common.recommended")}</span>}
                     </span>
                     {subParts.length > 0 && (
@@ -557,10 +558,11 @@ export default function QuickLanguageBar({
               const isRecommended = catalog.recommendedLocale === pack.locale;
               const sizeText = formatPackSize(pack.sizeBytes);
               const hasPartial = Number.isFinite(pack.coverage) && pack.coverage < 100;
-              const englishName = pack.name || pack.nativeName || pack.locale;
-              const indexLetter = getLocaleIndexLetter(englishName, pack.locale);
+              const primaryName = pack.nativeName || pack.name || pack.locale;
+              const englishName = pack.name || "";
+              const indexLetter = getLocaleIndexLetter(englishName, pack.locale, pack.nativeName);
               const subParts = [
-                pack.nativeName && pack.nativeName.toLowerCase() !== englishName.toLowerCase() ? pack.nativeName : "",
+                englishName && englishName.toLowerCase() !== primaryName.toLowerCase() ? englishName : "",
                 pack.locale,
                 sizeText,
               ].filter(Boolean);
@@ -580,7 +582,7 @@ export default function QuickLanguageBar({
                   <span className="qlb-index" aria-hidden="true">{indexLetter}</span>
                   <span className="qlb-item-left">
                     <span className="qlb-item-name">
-                      <span>{englishName}</span>
+                      <span>{primaryName}</span>
                       {isRecommended && <span className="qlb-badge qlb-badge-rec">{tr("common.recommended")}</span>}
                       {hasPartial && <span className="qlb-badge qlb-badge-cov">{pack.coverage}%</span>}
                     </span>

@@ -15,7 +15,9 @@
 
 跨平台纯壳视频客户端，不内置任何视频源，按需接入第三方插件与站点订阅。
 
-`Rust + Tauri 2` · [`PolyForm Noncommercial 1.0.0`](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/zxsos/HGhubX?display_name=tag&style=flat-square)](https://github.com/zxsos/HGhubX/releases/latest)
+[![CI](https://github.com/zxsos/HGhubX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zxsos/HGhubX/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue?style=flat-square)](LICENSE)
 
 [**前往 Releases 下载**](https://github.com/zxsos/HGhubX/releases) · [全平台安装包](#下载与安装) · [使用须知](#使用须知与免责声明) · [插件与工程](#插件开发与工程入口)
 
@@ -35,10 +37,10 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 
 ## 核心特点
 
-- **全端形态**：覆盖 Windows/macOS/Linux、Android/iOS（含 iPhone Duo 折叠屏自适应）/HarmonyOS，以及独立的 Android TV 遥控器大屏版。
-- **纯壳多源**：不内置任何在线源，支持 HGhubX v1 插件（QuickJS 沙箱 + Ed25519 验签）与 MacCMS/TVBox 订阅，支持跨源收藏合并与自动切源播放、快速切源与归档、多源聚合搜索，以及局域网推源与跨端扫码同步。
-- **播放、弹幕与多语言**：支持全端小窗播放 / 画中画、弹幕叠加层（自定义弹幕服务器与源原生弹幕）、「画面增强」「微光效果」「平衡音量」、跳过片头片尾、自动续播与「OLED 防烧屏」；内置简中/繁中/英文，支持按需下载官方语言包。
-- **安全与可验证交付**：默认开启「严格安全模式」（DNS 固定、防内网穿透、逐跳重定向校验），支持代理与脱敏网络诊断；正式发布附带 `SHA256SUMS.txt` 与 SLSA 构建证明。
+- **全端形态与导航体验**：覆盖 Windows/macOS/Linux、Android/iOS（含 iPhone Duo 折叠屏自适应与直板移动端分离式搜索球 / 底部变形搜索栏）/HarmonyOS，以及独立的 Android TV 遥控器大屏版（含退出/切后台自定义定时 PIN 重锁）；跨标签切换保留页面栈、筛选状态与挂起播放现场。
+- **纯壳多源与多分组聚合**：不内置任何在线源，支持 HGhubX v1 插件（QuickJS 沙箱 + Ed25519 验签）与 MacCMS/TVBox 订阅，支持全部源/置顶源/自定义分组跨源并发聚合搜索、视频源多分组管理与批量整理、站点图标缓存、跨源收藏合并与自动切源播放，以及跨平台局域网互联推源与跨屏播放接力。
+- **全平台原生播放、弹幕与多语言**：桌面三端随包内置 LGPL `libmpv`、Android / Android TV 接入 `Media3`、iOS 内置 LGPL `MPVKit` 与原生 AVPlayer、HarmonyOS 接入原生 AVPlayer，统一支持多协议直连（含直播 HTTP-FLV）、硬/软解切换、音轨/字幕/章节选择、媒体库浏览与播放进度同步及实时解码统计；配套全端画中画 / 小窗、最高 5× 固定倍速记忆、跨平台定时关闭、剧集自动连播、弹幕（自定义服务器与源原生弹幕）、跳过片头片尾、「画面增强」「微光效果」「平衡音量」与「OLED 防烧屏」；内置简中/繁中/英文，支持按需下载官方语言包。
+- **安全与可验证交付**：默认开启「严格安全模式」（DNS 固定、防内网穿透、逐跳重定向校验），支持代理与脱敏网络诊断；正式发布附带 `SHA256SUMS.txt` 与 SLSA 构建证明，支持桌面签名更新与 Android / TV 应用内校验升级。
 
 ---
 
@@ -48,13 +50,13 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 
 | 平台 | 发布渠道 | 安装包与说明 |
 | --- | --- | --- |
-| **Windows** | 标准版（`v*`） | `x64-setup.exe`（安装版）、`x64_portable.zip`（便携版） |
-| **macOS** | 标准版（`v*`） | `arm64.dmg`（Apple Silicon M 系列）、`x86_64.dmg`（Intel，不含画面增强） |
-| **Linux** | 标准版（`v*`） | `amd64.deb`、`x86_64.rpm`（WebKitGTK 不含画面增强、微光与平衡音量） |
-| **Android（手机/平板）** | 标准版（`v*`） | `arm64.apk`、`arm.apk`、`x86_64.apk`（`com.hghubx.app`） |
-| **Android TV（电视/盒子）** | TV 独立版（`tv-v*`） | `HGhubX-TV_*_arm64.apk`、`arm.apk`、`x86_64.apk`（`com.hghubx.tv`，**请勿安装手机版**） |
-| **iOS** | 标准版（`v*`） | `ios.ipa`（未签名，需自签或通过仓库 [`altstore.json`](altstore.json) 经 AltStore/SideStore 侧载订阅；含 iPhone Duo 适配，不含画面增强与平衡音量） |
-| **HarmonyOS** | 标准版（`v*`） | `ohos_arm64_unsigned.hap`（未签名，需自签） |
+| **Windows** | 标准版（`v*`） | `x64-setup.exe`（NSIS 安装版，支持签名应用内更新）、`x64_portable.zip`（便携版）；均内置 LGPL `libmpv` |
+| **macOS** | 标准版（`v*`） | `arm64.dmg`（Apple Silicon）、`x86_64.dmg`（Intel，不含画面增强）；均内置对应架构 LGPL `libmpv` 并支持应用内更新 |
+| **Linux** | 标准版（`v*`） | `amd64.deb`、`x86_64.rpm`（内置 LGPL `libmpv`；WebKitGTK 不含画面增强、微光与平衡音量） |
+| **Android（手机/平板）** | 标准版（`v*`） | `arm64.apk`、`arm.apk`、`x86_64.apk`（`com.hghubx.app`，接入 `Media3` 并支持应用内校验升级） |
+| **Android TV（电视/盒子）** | TV 独立版（`tv-v*`） | `HGhubX-TV_*_arm64.apk`、`arm.apk`、`x86_64.apk`（`com.hghubx.tv`，支持遥控器焦点与一键升级，**请勿安装手机版**） |
+| **iOS** | 标准版（`v*`） | `ios.ipa`（未签名，内置 LGPL `MPVKit` 与原生 AVPlayer；需自签或通过仓库 [`altstore.json`](altstore.json) 经 AltStore/SideStore 侧载订阅；含 iPhone Duo 适配，不含画面增强与平衡音量） |
+| **HarmonyOS** | 标准版（`v*`） | `ohos_arm64_unsigned.hap`（未签名，接入原生 AVPlayer，需自签） |
 
 同签名、同应用标识覆盖安装会保留本地视频源、收藏、观看记录、偏好与语言包。问题反馈请提交 [GitHub Issues](https://github.com/zxsos/HGhubX/issues) 或关注 [官方 Telegram 频道](https://t.me/HGhubxxx)，安全漏洞见 [`SECURITY.md`](SECURITY.md)。
 
@@ -93,21 +95,28 @@ https://github.com/user-attachments/assets/26d91b0a-4b35-4c0f-bff6-7222ebc0e89e
 
 ### 工程贡献与 Agent 入口
 
-开源贡献流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，安全策略与私密漏洞报告见 [`SECURITY.md`](SECURITY.md)。开发者与 coding agent 请先读 [`AGENTS.md`](AGENTS.md)，再通过 [`docs/subsystems/README.md`](docs/subsystems/README.md) 定位目标子系统，配套查阅 [`docs/architecture.md`](docs/architecture.md)、[`docs/code-standards.md`](docs/code-standards.md) 与 [`docs/lessons.md`](docs/lessons.md)。本地统一检查入口为 `make check`，合并门禁与验证记录以 GitHub Actions 为准。
+开源贡献流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，安全策略与私密漏洞报告见 [`SECURITY.md`](SECURITY.md)。开发者与 coding agent 请先读 [`AGENTS.md`](AGENTS.md)，再通过 [`docs/subsystems/README.md`](docs/subsystems/README.md) 定位目标子系统，配套查阅 [`docs/architecture.md`](docs/architecture.md)、[`docs/code-standards.md`](docs/code-standards.md) 与 [`docs/lessons.md`](docs/lessons.md)。本地开发环境需 Node.js 22、`pnpm` 12 与 Rust `1.90+`（合并门禁与验证记录以 GitHub Actions 为准）：
+
+```sh
+pnpm install --frozen-lockfile   # 安装前端依赖
+pnpm tauri dev                   # 启动桌面端开发实例
+make check                       # 本地运行静态检查、构建与 Rust 单测（与 CI 对齐）
+pnpm test:smoke                  # 运行离线浏览器冒烟回归
+```
 
 <details>
 <summary>仓库目录结构</summary>
 
 | 目录 | 内容 |
 | --- | --- |
-| `src/app/` | 应用装配、页面栈、窗口壳与启动门 |
-| `src/features/` | 首页与 Feed、播放、弹幕、账号、分类、发现、图文、搜索、设置 |
-| `src/tv/` | 独立 Android TV 版界面、遥控器焦点与本地搜索片库 |
-| `src/shared/` | IPC、共享状态、存储、自动选线、诊断与跨功能 UI |
-| `src/styles/`、`src/index.css` | 统一样式入口与样式文件 |
+| `src/app/` | 应用装配、页面栈、桌面窗口壳、底栏导航与启动门 |
+| `src/features/` | 首页与 Feed、播放、弹幕、账号、作者、分类、发现、图文、搜索、设置 |
+| `src/tv/` | 独立 Android TV 版界面、遥控器焦点、启动 PIN 与本地搜索片库 |
+| `src/shared/` | IPC、共享状态、存储、自动选线、局域网互联、诊断与跨功能 UI |
+| `src/styles/`、`src/index.css` | 统一样式入口、多形态视口布局与旧内核兼容样式 |
 | `i18n/` | 多语言基准词条、官方语言包与零 Rust 翻译工具链 |
-| `src-tauri/src/` | Rust 的 API、网络、媒体、弹幕、线路、视频源沙箱与平台实现 |
-| `sdk/`、`examples/sources/` | 视频源插件 v1 类型声明与离线示例源 |
+| `src-tauri/src/` | Rust 业务 API、网络、媒体协议、`native_player` 统一原生播放后端、弹幕、线路、视频源沙箱与各端平台壳 |
+| `sdk/`、`examples/sources/`、`docs/` | 视频源插件 v1 类型声明、离线示例源、架构与子系统契约文档 |
 
 </details>
 

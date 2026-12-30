@@ -287,6 +287,9 @@ def plan_asset_batches(tag: str, assets_dir: str) -> tuple[list[dict[str, Any]],
     for path in raw_paths:
         fname = os.path.basename(path)
         size = os.path.getsize(path)
+        if fname == "SHA256SUMS.txt":
+            skipped.append(f"{fname}（校验清单只留 GitHub Release，不发群里）")
+            continue
         if is_ignored_asset(fname):
             skipped.append(f"{fname}（更新器内部文件，已跳过）")
             continue
@@ -310,14 +313,7 @@ def plan_asset_batches(tag: str, assets_dir: str) -> tuple[list[dict[str, Any]],
         ]
     )
 
-    # Attach SHA256SUMS.txt to the last non-empty group so it never becomes a lonely 1-file album.
     active_groups = [(gid, title) for gid, title in group_specs if grouped[gid]]
-    if checksum_entry is not None:
-        if active_groups:
-            grouped[active_groups[-1][0]].append(checksum_entry)
-        else:
-            grouped["other"].append(checksum_entry)
-            active_groups.append(("other", f"📎 <b>HGhubX {html.escape(tag, quote=False)} · 校验清单</b>"))
 
     batches: list[dict[str, Any]] = []
     for gid, title in active_groups:

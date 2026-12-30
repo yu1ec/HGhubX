@@ -1,17 +1,27 @@
-import type { ReactNode } from "react";
-import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
+import { useState, type ReactNode } from "react";
+import { Button, Input, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Toggle } from "../../shared/ui/ui";
 import {
   IBoltF, IClock, IClose, IComment, ICompress, IDanmaku, IExpand, IGlobe, IHeart, IHeartF,
-  IList, ILockF, IPip, IRefresh, IStar, IStarF, IVertSwap, IVol, IVolMute,
+  IList, ILockF, IMoon, IPip, IRefresh, IStar, IStarF, IVertSwap, IVol, IVolMute,
 } from "../../shared/ui/icons";
 import { tr } from "../../shared/i18n";
 import { triggerHaptic } from "../../shared/lib/haptics";
+import {
+  clampSleepMinutes,
+  clearSleepTimer,
+  extendSleepTimer,
+  formatSleepRemaining,
+  setSleepTimerEndOfEpisode,
+  setSleepTimerMinutes,
+  SLEEP_TIMER_PRESETS,
+  useSleepTimer,
+} from "../../shared/model/sleepTimer";
 import { VIDEO_FITS, videoFitLabel, type VideoFit } from "../playback/videoFit";
 import type { ResolvedQualityOption } from "../playback/qualityPolicy";
+import { AutoplaySetting } from "../playback/AutoplaySetting";
+import { PLAYBACK_RATES } from "../playback/playbackRates";
 import { LanHandoffIcon } from "../settings/lan/lanIcons";
-
-const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 
 type QuickTile = {
   id: string;
@@ -27,6 +37,8 @@ type QuickTile = {
 };
 
 export type PlaybackSettingsPanelProps = {
+  tracks?: ReactNode;
+  showAutoplay?: boolean;
   rate: number;
   onRate: (rate: number) => void;
   preferHevc: boolean;
@@ -68,7 +80,7 @@ export type PlaybackSettingsPanelProps = {
 };
 
 export function PlaybackSettingsPanel({
-  rate, onRate, preferHevc, onPreferHevc, qualityOptions, activeQualityId = null, onSelectQuality, videoFit, onVideoFit,
+  tracks, showAutoplay = false, rate, onRate, preferHevc, onPreferHevc, qualityOptions, activeQualityId = null, onSelectQuality, videoFit, onVideoFit,
   hasMedia = true, playbackDisabled = false,
   muted = false, onToggleMuted, onLock,
   collected = false, collectPending = false, onFav,
@@ -80,6 +92,9 @@ export function PlaybackSettingsPanel({
   onReplay, onEnterPip, fs = false, fullscreenHidden = false, onToggleFullscreen,
   onOpenHandoff, danmakuOn = false, onOpenDanmaku, onClose,
 }: PlaybackSettingsPanelProps) {
+  const sleep = useSleepTimer();
+  const [showCustomSleep, setShowCustomSleep] = useState(false);
+  const [customSleepDraft, setCustomSleepDraft] = useState("");
   const tiles: QuickTile[] = [];
   if (canEpisodes && onOpenEpisodes) {
     tiles.push({
@@ -162,7 +177,7 @@ export function PlaybackSettingsPanel({
       onClick: onToggleFullscreen,
     });
   }
-  if (onLike) {
+  if (fs && onLike) {
     tiles.push({
       id: "like",
       label: liked ? tr("feed.liked") : tr("common.likes"),
@@ -176,7 +191,7 @@ export function PlaybackSettingsPanel({
       onClick: () => { void onLike(); },
     });
   }
-  if (onFav) {
+  if (fs && onFav) {
     tiles.push({
       id: "favorite",
       label: collected ? tr("feed.savedToFavorites") : tr("common.favorites"),
@@ -189,7 +204,7 @@ export function PlaybackSettingsPanel({
       onClick: () => { void onFav(); },
     });
   }
-  if (canComments && onOpenComments) {
+  if (fs && canComments && onOpenComments) {
     tiles.push({
       id: "comments",
       label: tr("common.comments"),
@@ -275,6 +290,8 @@ export function PlaybackSettingsPanel({
               ))}
             </SegmentedControl>
           </div>
+          {showAutoplay && <AutoplaySetting inPlayer />}
+          {tracks}
           <div className="ios-settings-row playback-setting-row playback-setting-rate-row">
             <span className="ios-setting-icon"><IClock size={16} /></span>
             <div className="playback-setting-copy flex-1 min-w-0">
@@ -282,7 +299,7 @@ export function PlaybackSettingsPanel({
             </div>
             <div className="playback-setting-rates scroll-x" role="group" aria-label={tr("feed.playbackSpeed")}>
               <div className="ios-segmented-items playback-rate-pills">
-                {RATES.map(value => (
+                {PLAYBACK_RATES.map(value => (
                   <Button key={value} type="button"
                     className={`playback-rate-pill pressable${rate === value ? " is-active" : ""}`}
                     aria-pressed={rate === value} aria-label={tr("feed.speedX", value)} onClick={() => onRate(value)}>
@@ -291,6 +308,131 @@ export function PlaybackSettingsPanel({
                 ))}
               </div>
             </div>
+          </div>
+          <div className="ios-settings-row playback-setting-row playback-setting-rate-row playback-setting-sleep-row">
+            <span className="ios-setting-icon"><IMoon size={16} /></span>
+            <div className="playback-setting-copy flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="playback-setting-title text-[14px] text-on">{tr("sleepTimer.title")}</span>
+                  {sleep.mode !== "off" && (
+                    <span className="sleep-timer-live-pill">
+                      {sleep.mode === "countdown" ? formatSleepRemaining(sleep.remainingMs) : tr("sleepTimer.afterEpisodeShort")}
+                    </span>
+                  )}
+                </div>
+                {sleep.mode === "countdown" && (
+                  <Button
+                    type="button"
+                    className="playback-sleep-extend pressable"
+                    onClick={() => {
+                      triggerHaptic("tap");
+                      extendSleepTimer(15);
+                    }}
+                  >
+                    {tr("sleepTimer.extend15")}
+                  </Button>
+                )}
+              </div>
+            </div>
+            <div className="playback-setting-sleep scroll-x" role="group" aria-label={tr("sleepTimer.title")}>
+              <div className="ios-segmented-items playback-sleep-pills">
+                <Button
+                  type="button"
+                  className={`playback-sleep-pill pressable${sleep.mode === "off" ? " is-active" : ""}`}
+                  aria-pressed={sleep.mode === "off"}
+                  onClick={() => {
+                    triggerHaptic("tap");
+                    clearSleepTimer();
+                    setShowCustomSleep(false);
+                  }}
+                >
+                  {tr("common.off")}
+                </Button>
+                <Button
+                  type="button"
+                  className={`playback-sleep-pill pressable${sleep.mode === "episode" ? " is-active" : ""}`}
+                  aria-pressed={sleep.mode === "episode"}
+                  onClick={() => {
+                    triggerHaptic("tap");
+                    setSleepTimerEndOfEpisode();
+                    setShowCustomSleep(false);
+                  }}
+                >
+                  {tr("sleepTimer.afterEpisodeShort")}
+                </Button>
+                {SLEEP_TIMER_PRESETS.map((mins) => {
+                  const active = sleep.mode === "countdown" && sleep.durationMinutes === mins;
+                  return (
+                    <Button
+                      key={mins}
+                      type="button"
+                      className={`playback-sleep-pill pressable${active ? " is-active" : ""}`}
+                      aria-pressed={active}
+                      aria-label={tr("sleepTimer.minutes", mins)}
+                      onClick={() => {
+                        triggerHaptic("tap");
+                        setSleepTimerMinutes(mins);
+                        setShowCustomSleep(false);
+                      }}
+                    >
+                      {tr("sleepTimer.minutesShort", mins)}
+                    </Button>
+                  );
+                })}
+                <Button
+                  type="button"
+                  className={`playback-sleep-pill pressable${showCustomSleep || (sleep.mode === "countdown" && !(SLEEP_TIMER_PRESETS as readonly number[]).includes(sleep.durationMinutes)) ? " is-active" : ""}`}
+                  aria-pressed={showCustomSleep}
+                  onClick={() => {
+                    triggerHaptic("tap");
+                    setShowCustomSleep((prev) => !prev);
+                  }}
+                >
+                  {tr("sleepTimer.custom")}
+                </Button>
+              </div>
+            </div>
+            {showCustomSleep && (
+              <div className="playback-sleep-custom-row">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label={tr("sleepTimer.custom")}
+                  placeholder={tr("sleepTimer.customPlaceholder")}
+                  value={customSleepDraft}
+                  onChange={(e) => setCustomSleepDraft(e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const mins = Number(customSleepDraft.trim());
+                      if (Number.isFinite(mins) && mins >= 1) {
+                        triggerHaptic("tap");
+                        setSleepTimerMinutes(clampSleepMinutes(mins));
+                        setCustomSleepDraft("");
+                        setShowCustomSleep(false);
+                      }
+                    }
+                  }}
+                  className="flex-1 min-w-0"
+                />
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={!customSleepDraft.trim() || Number(customSleepDraft.trim()) < 1}
+                  onClick={() => {
+                    const mins = Number(customSleepDraft.trim());
+                    if (!Number.isFinite(mins) || mins < 1) return;
+                    triggerHaptic("tap");
+                    setSleepTimerMinutes(clampSleepMinutes(mins));
+                    setCustomSleepDraft("");
+                    setShowCustomSleep(false);
+                  }}
+                  className="min-h-10 px-4 text-[13px] font-semibold shrink-0"
+                >
+                  {tr("sleepTimer.apply")}
+                </Button>
+              </div>
+            )}
           </div>
         </Surface>
       )}

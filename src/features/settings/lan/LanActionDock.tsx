@@ -15,7 +15,20 @@ import { IChevronDown, ILayers, ILockF, IMore, IRefresh, IVertSwap } from "../..
 import { Button, SegmentedControl } from "../../../shared/ui/ios/controls";
 import { Loader } from "../../../shared/ui/ios/effects";
 import { SourceSelect } from "../../../shared/ui/SourceSelect";
+import { useDanmakuConfig } from "../../danmaku/danmakuStore";
 import SourceCheckbox from "../SourceCheckbox";
+
+function isLoopbackProxyUrl(raw?: string | null): boolean {
+  const s = (raw ?? "").trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s.includes("://") ? s : `http://${s}`);
+    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "localhost" || host === "::1" || host === "127.0.0.1" || host.startsWith("127.");
+  } catch {
+    return false;
+  }
+}
 
 /** Wide layouts have room beside the space, so the first action starts open there. */
 const DEFAULT_PANEL: "sources" | null = isMobile ? null : "sources";
@@ -92,10 +105,14 @@ export default function LanActionDock({
   const [cookieSourceId, setCookieSourceId] = useState("");
   const [cookieCounts, setCookieCounts] = useState<Record<string, number> | null>(null);
   const [cookiePushing, setCookiePushing] = useState(false);
+  const danmakuCfg = useDanmakuConfig();
   const [syncLibrary, setSyncLibrary] = useState(true);
   const [syncContentPrefs, setSyncContentPrefs] = useState(true);
   const [syncSourceOrg, setSyncSourceOrg] = useState(true);
+  const [syncDanmaku, setSyncDanmaku] = useState(true);
   const [syncPlaybackPrefs, setSyncPlaybackPrefs] = useState(false);
+  const [syncNetworkProxy, setSyncNetworkProxy] = useState(false);
+  const [proxyIsLoopback, setProxyIsLoopback] = useState(false);
   const seededRef = useRef<string | null>(null);
   const dockRef = useRef<HTMLElement>(null);
   const toastRef = useRef(toast);
@@ -133,6 +150,7 @@ export default function LanActionDock({
     setPanel(DEFAULT_PANEL);
     setDirection("send");
     setIncludeCookies(false);
+    setSyncNetworkProxy(false);
     // On a single column the dock lands below the fold: bring it into view once connected.
     const el = dockRef.current;
     if (!el || typeof el.scrollIntoView !== "function") return;
@@ -183,6 +201,20 @@ export default function LanActionDock({
       unlisten?.();
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    if (panel !== "sync") return;
+    let alive = true;
+    void api.proxyState()
+      .then((px) => {
+        if (!alive) return;
+        setProxyIsLoopback(px.mode === "custom" && isLoopbackProxyUrl(px.url));
+      })
+      .catch(() => {
+        if (alive) setProxyIsLoopback(false);
+      });
+    return () => { alive = false; };
+  }, [panel, sessionId]);
 
   const missingCount = useMemo(
     () => (catalog ? missingOnOtherSide(catalog.localSources).length : 0),
@@ -256,7 +288,13 @@ export default function LanActionDock({
 
   const includeLibraries = !favoritesUnknown && syncLibrary;
   const includeSourceOrg = syncSourceOrg;
-  const canSync = includeLibraries || syncContentPrefs || includeSourceOrg || syncPlaybackPrefs;
+  const canSync =
+    includeLibraries ||
+    syncContentPrefs ||
+    includeSourceOrg ||
+    syncDanmaku ||
+    syncPlaybackPrefs ||
+    syncNetworkProxy;
 
   const runSync = async () => {
     if (lan.busy || !canSync) return;
@@ -265,7 +303,9 @@ export default function LanActionDock({
         libraries: includeLibraries,
         contentPrefs: syncContentPrefs,
         sourceOrg: includeSourceOrg,
+        danmakuConfig: syncDanmaku,
         playbackPrefs: syncPlaybackPrefs,
+        networkProxy: syncNetworkProxy,
       });
     } catch { /* surfaced via lan.error */ }
   };
@@ -443,10 +483,21 @@ export default function LanActionDock({
         })}
         {checkRow(tr("lan.syncContentPrefs"), syncContentPrefs, setSyncContentPrefs)}
         {checkRow(peerIsStandard ? tr("lan.syncSourceOrg") : tr("lan.syncPinnedSources"), syncSourceOrg, setSyncSourceOrg)}
+        {checkRow(tr("lan.syncDanmaku"), syncDanmaku, setSyncDanmaku, {
+          sub: danmakuCfg.servers.length > 0
+            ? tr("lan.syncDanmakuCount", danmakuCfg.servers.length)
+            : tr("lan.syncDanmakuEmpty"),
+        })}
       </div>
 
       <MoreOptions>
         {checkRow(tr("lan.syncPlaybackPrefs"), syncPlaybackPrefs, setSyncPlaybackPrefs)}
+        {checkRow(tr("lan.syncNetworkProxy"), syncNetworkProxy, setSyncNetworkProxy, {
+          sub: syncNetworkProxy && proxyIsLoopback && peer.edition === "tv"
+            ? tr("lan.syncNetworkProxyLoopbackHint")
+            : tr("lan.syncNetworkProxyHint"),
+          tone: syncNetworkProxy && proxyIsLoopback && peer.edition === "tv" ? "danger" : undefined,
+        })}
       </MoreOptions>
 
       <Button

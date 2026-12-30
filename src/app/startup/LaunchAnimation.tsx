@@ -3,8 +3,7 @@ import { platform } from "../../shared/api/api";
 import "../../styles/launch.css";
 import { hasAcceptedAgreement } from "../../shared/storage/usageAgreement";
 import { holdBackForStartup, subscribeNativeBack, type RegisterStartupBack } from "../../shared/lib/back";
-import { resolveThemeColorMeta } from "../../shared/lib/dynamicColor";
-import { syncNativeSystemBarTheme } from "../../shared/lib/systemTheme";
+import { resolveThemeColorMeta, syncNativeSystemBarTheme } from "../../shared/lib/systemTheme";
 import { tr } from "../../shared/i18n";
 import { useAltMarkWindow } from "../../shared/ui/brandMark";
 

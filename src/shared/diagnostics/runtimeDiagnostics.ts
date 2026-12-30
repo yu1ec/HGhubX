@@ -1,16 +1,12 @@
-import { APP_VERSION, LOCAL, isAndroid, isHarmony, isMobile, logLine, platform, webviewVersion } from "../api/api";
+import { APP_VERSION, LOCAL, isMobile, logLine, platform, webviewVersion } from "../api/api";
 import { initPlaybackLog, tracePlayback } from "./playbackDiagnostics";
 import { installViewportLayoutRootSync } from "../lib/viewportLayout";
-import { readAndroidUiStyle } from "../storage/storage";
 import { isTv } from "../../edition";
 
 declare const __HGHUBX_IOS_DUO_CSS__: string | undefined;
 declare const __HGHUBX_IOS_DUO_CSS_LEGACY__: string | undefined;
-declare const __HGHUBX_ANDROID_MD3_CSS__: string | undefined;
-declare const __HGHUBX_ANDROID_MD3_CSS_LEGACY__: string | undefined;
 
 let iosDuoStylesLoaded = false;
-let androidMd3StylesLoaded = false;
 
 function isModernCssSupported(): boolean {
   if (typeof window === "undefined") return false;
@@ -26,7 +22,7 @@ function isModernCssSupported(): boolean {
   );
 }
 
-function appendStandaloneStylesheet(asset: string, attrName: string, datasetKey: "hgIosDuo" | "hgMd3"): void {
+function appendStandaloneStylesheet(asset: string, attrName: string, datasetKey: "hgIosDuo"): void {
   if (!asset || document.head.querySelector(`link[${attrName}="1"]`)) return;
   const base = import.meta.env.BASE_URL || "/";
   const link = document.createElement("link");
@@ -49,30 +45,7 @@ export function ensureIosDuoStyles(): void {
   appendStandaloneStylesheet(asset, "data-hg-ios-duo", "hgIosDuo");
 }
 
-export function ensureAndroidMd3Styles(): void {
-  if (
-    isTv
-    || !isAndroid
-    || isHarmony
-    || androidMd3StylesLoaded
-    || typeof document === "undefined"
-    || document.documentElement.dataset.appEdition === "tv"
-  ) {
-    return;
-  }
-  androidMd3StylesLoaded = true;
-  if (import.meta.env.DEV) {
-    void import("../../styles/md3.css");
-    return;
-  }
-  const modern = typeof __HGHUBX_ANDROID_MD3_CSS__ === "string" ? __HGHUBX_ANDROID_MD3_CSS__ : "";
-  const legacy = typeof __HGHUBX_ANDROID_MD3_CSS_LEGACY__ === "string" ? __HGHUBX_ANDROID_MD3_CSS_LEGACY__ : "";
-  const asset = isModernCssSupported() ? (modern || legacy) : (legacy || modern);
-  appendStandaloneStylesheet(asset, "data-hg-md3", "hgMd3");
-}
-
 export function initRuntimeDiagnostics(): void {
-  if (readAndroidUiStyle() === "md3") ensureAndroidMd3Styles();
   if (!isTv) installViewportLayoutRootSync(ensureIosDuoStyles);
 }
 

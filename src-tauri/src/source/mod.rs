@@ -9,6 +9,7 @@ pub(crate) mod commands;
 pub(crate) mod crypto;
 mod fetch_trace;
 pub(crate) mod file_import;
+pub(crate) mod icon;
 pub(crate) mod lan;
 pub(crate) mod manifest;
 pub(crate) mod peer_store;
@@ -39,11 +40,17 @@ pub fn bind(app_data_dir: &Path) {
     STORE.bind(app_data_dir);
     PEER_STORE.bind(app_data_dir);
     clearance::bind(app_data_dir);
+    icon::bind(app_data_dir);
     crate::net::sync_base_for_source(&active_default_origin(), true);
+    runtime::prewarm_active_source(store_arc());
 }
 
 pub fn flush_kv() {
     STORE.flush_kv();
+}
+
+pub(crate) fn source_media_policy_cached(source_id: &str) -> Option<Arc<store::SourceMediaPolicy>> {
+    store_arc().media_policy_cached(source_id)
 }
 
 pub(crate) fn source_media_policy(source_id: &str) -> Option<Arc<store::SourceMediaPolicy>> {
@@ -60,12 +67,15 @@ pub(crate) use commands::{
 
 #[cfg(test)]
 mod tests {
+    use super::commands::run_source_test;
     use super::manifest::{
-        decode_package_input, encode_share_code, validate_package, CatalogCapabilities,
-        DetailCapabilities, PlaybackCapabilities, SourceCapabilities, SourceManifest,
-        SourceNetwork, SourcePackage, SourceRuntime,
+        decode_package_input, encode_share_code, fixed_origins, validate_package,
+        CatalogCapabilities, DetailCapabilities, PlaybackCapabilities, SourceCapabilities,
+        SourceManifest, SourceNetwork, SourcePackage, SourceRuntime,
     };
-    use super::runtime::invoke_source;
+    use super::runtime::{
+        attempt_timeout_secs, invoke_source, invoke_source_init, is_non_retryable_origin_error,
+    };
     use super::store::SourceStore;
     use super::verify::{sign_for_test, verify_package, verify_package_with_keys, TRUSTED_KEYS};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
@@ -122,6 +132,7 @@ mod tests {
                     playback: PlaybackCapabilities {
                         hls: true,
                         mp4: true,
+                        flv: false,
                         subtitles: false,
                         qualities: false,
                         danmaku: false,
@@ -441,5 +452,132 @@ module.exports = {
             err_auto.contains("SEC_POLICY_ALLOWLIST"),
             "unexpected err: {err_auto}"
         );
+    }
+
+    #[tokio::test]
+    async fn multi_origin_init_and_source_test_fallback_and_pruning() {
+        let raw_origins = vec![
+            "https://*.wild.example".to_string(),
+            "https://Dead.example".to_string(),
+            "https://dead.example".to_string(),
+            "https://live.example".to_string(),
+        ];
+        assert_eq!(
+            fixed_origins(&raw_origins),
+            vec!["https://Dead.example".to_string(), "https://live.example".to_string()]
+        );
+        assert_eq!(
+            attempt_timeout_secs(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+                2,
+                10,
+                2,
+                4,
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            attempt_timeout_secs(
+                std::time::Instant::now() + std::time::Duration::from_secs(6),
+                1,
+                10,
+                2,
+                4,
+            ),
+            Some(6)
+        );
+        assert_eq!(
+            attempt_timeout_secs(
+                std::time::Instant::now() + std::time::Duration::from_millis(200),
+                2,
+                10,
+                2,
+                4,
+            ),
+            None
+        );
+        assert!(is_non_retryable_origin_error(
+            "SRC_RUNTIME: source did not export module.exports"
+        ));
+        assert!(!is_non_retryable_origin_error(
+            "SRC_RUNTIME: TypeError: cannot read properties of undefined"
+        ));
+
+        let store = Arc::new(SourceStore::new());
+        let mut fallback_pkg = sample_pkg(
+            "1.0.0",
+            r#"
+module.exports = {
+  init() {
+    const prev = host.storage.get("init_tried") || "";
+    const cur = host.info.baseUrl;
+    host.storage.set("init_tried", prev ? prev + "," + cur : cur);
+    if (host.auth.token !== null) throw new Error("unexpected token");
+    if (cur === "https://dead.example") throw new Error("HTTP 502: bad gateway");
+    return { ok: true, origin: cur };
+  },
+  home() {
+    const prev = host.storage.get("home_tried") || "";
+    const cur = host.info.baseUrl;
+    host.storage.set("home_tried", prev ? prev + "," + cur : cur);
+    if (cur === "https://dead.example") return { items: [] };
+    return { items: [{ id: 1, title: "live-ok" }] };
+  }
+};
+"#,
+        );
+        fallback_pkg.manifest.id = "com.hghubx.multi-origin-fallback".into();
+        fallback_pkg.manifest.network.origins = vec![
+            "https://*.wild.example".into(),
+            "https://dead.example".into(),
+            "https://dead.example".into(),
+            "https://live.example".into(),
+        ];
+        let fallback_arc = Arc::new(fallback_pkg);
+        let init_val = invoke_source_init(store.clone(), Arc::clone(&fallback_arc), false)
+            .await
+            .unwrap();
+        assert_eq!(init_val["origin"], "https://live.example");
+        assert_eq!(
+            store.kv_get("com.hghubx.multi-origin-fallback", "init_tried").as_deref(),
+            Some("https://dead.example,https://live.example")
+        );
+        let test_out = run_source_test(store.clone(), fallback_arc, None).await;
+        assert!(test_out.ok, "unexpected test failure: {:?}", test_out.error);
+        assert_eq!(test_out.item_count, 1);
+        assert_eq!(test_out.sample_title.as_deref(), Some("live-ok"));
+        assert_eq!(
+            store.kv_get("com.hghubx.multi-origin-fallback", "home_tried").as_deref(),
+            Some("https://dead.example,https://live.example")
+        );
+
+        let mut pruned_pkg = sample_pkg(
+            "1.0.0",
+            r#"
+module.exports = {
+  init() {
+    const prev = host.storage.get("pruned_tried") || "";
+    const cur = host.info.baseUrl;
+    host.storage.set("pruned_tried", prev ? prev + "," + cur : cur);
+    return undeclaredIdent;
+  }
+};
+"#,
+        );
+        pruned_pkg.manifest.id = "com.hghubx.multi-origin-pruned".into();
+        pruned_pkg.manifest.network.origins =
+            vec!["https://a.example".into(), "https://b.example".into()];
+        let pruned_arc = Arc::new(pruned_pkg);
+        let init_err = invoke_source_init(store.clone(), Arc::clone(&pruned_arc), false)
+            .await
+            .unwrap_err();
+        assert!(init_err.contains("ReferenceError:"), "unexpected err: {init_err}");
+        assert_eq!(
+            store.kv_get("com.hghubx.multi-origin-pruned", "pruned_tried").as_deref(),
+            Some("https://a.example")
+        );
+        let unsupported_out = run_source_test(store, pruned_arc, None).await;
+        assert!(!unsupported_out.ok);
+        assert_eq!(unsupported_out.error.as_deref(), Some("SRC_UNSUPPORTED:home"));
     }
 }

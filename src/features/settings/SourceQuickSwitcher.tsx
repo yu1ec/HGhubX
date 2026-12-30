@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, hasBrowsableSourceOrigin, isMobile, type SourceStateSnapshot } from "../../shared/api/api";
 import { tracePlayback } from "../../shared/diagnostics/playbackDiagnostics";
 import { openSiteAccess } from "../../shared/model/quickOverlays";
@@ -6,15 +6,17 @@ import { useSourceState, useToast } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
+import { SourceIconBadge } from "../../shared/ui/SourceIconBadge";
 import { DialogHeader, Modal, Sheet } from "../../shared/ui/ui";
+import { primeCachedSourceIcons } from "../../shared/model/sourceIcons";
 import { ICheck, ILink, IPin } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { formatI18nList, tr } from "../../shared/i18n";
 import { isDemoOfflineSource } from "../../shared/lib/demoSource";
 import { applySourceCatalogChange, extractSourceChangedSnapshot, mergeSourceCatalogSnapshot, notifySourceChanged, SOURCE_CATALOG_CHANGED_EVENT } from "../../shared/lib/sourceEvents";
 import { readRecentSourceIds, RECENT_SOURCES_CHANGED_EVENT, STORAGE_KEYS } from "../../shared/storage/storage";
 import {
-  EMPTY_ORGANIZATION, filterOrganizedSources, organizationEntry, readSourceOrganization, sourceDisplayName,
-} from "./sourceOrganization";
+  EMPTY_ORGANIZATION, filterOrganizedSources, groupIdsOf, organizationEntry, readSourceOrganization, sourceDisplayName,
+} from "../../shared/model/sourceOrganization";
 import { readSourceChecks, sourceCheckFor, type SourceCheckSnapshot } from "./useSourceChecks";
 
 function IShield({ size = 15 }: { size?: number }) {
@@ -58,6 +60,8 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   openRef.current = open;
   const loadSeqRef = useRef(0);
   const activationRef = useRef(false);
+  const groupBarRef = useRef<HTMLDivElement | null>(null);
+  const groupDefaultAppliedRef = useRef(false);
 
   const load = useCallback(async (showError: boolean) => {
     const seq = ++loadSeqRef.current;
@@ -94,6 +98,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
       setFocusedId("");
       setQuery("");
       setGroupFilter("all");
+      groupDefaultAppliedRef.current = false;
       setShowArchived(false);
       setVisibleLimit(SWITCHER_BATCH);
       return;
@@ -145,16 +150,30 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
   }, [open, load]);
 
   const installed = state?.sources ?? [];
-  const showDiscovery = installed.length > 6;
-  const activeGroupFilter =
-    showDiscovery && groupFilter !== "all" && organization.groups.some((group) => group.id === groupFilter)
-      ? groupFilter
-      : "all";
-  const effectiveQuery = showDiscovery ? query : "";
+  const showDiscovery = installed.length > 6 || (installed.length > 0 && organization.groups.length > 0);
   const groupNames = useMemo(
     () => new Map(organization.groups.map((group) => [group.id, group.name])),
     [organization.groups],
   );
+  const activeGroupFilter = showDiscovery && groupNames.has(groupFilter) ? groupFilter : "all";
+  // 打开时默认选中当前启用源的首个有效分组，没有则保持「全部」；
+  // 每次打开只应用一次，之后用户手动切换不再被覆盖，关闭重开时按当时的启用源重算。
+  useLayoutEffect(() => {
+    if (!open || groupDefaultAppliedRef.current) return;
+    if (!showDiscovery || !organization.groups.length) return;
+    const active = installed.find((src) => src.active);
+    if (!active) return;
+    groupDefaultAppliedRef.current = true;
+    const groupIds = groupIdsOf(organizationEntry(organization, active.id));
+    setGroupFilter(groupIds.find((id) => groupNames.has(id)) ?? "all");
+  }, [open, showDiscovery, installed, organization, groupNames]);
+  // 选中的分组胶囊自动滚到可视中间，靠后的分组不必手动滑去找。
+  useLayoutEffect(() => {
+    if (!open || !showDiscovery) return;
+    const pill = groupBarRef.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    pill?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [open, showDiscovery, activeGroupFilter]);
+  const effectiveQuery = showDiscovery ? query : "";
   const archivedCount = useMemo(
     () => installed.filter((src) => organizationEntry(organization, src.id).archived && !src.active).length,
     [installed, organization],
@@ -183,6 +202,12 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
     () => (orderedSources.length > visibleLimit ? orderedSources.slice(0, visibleLimit) : orderedSources),
     [orderedSources, visibleLimit],
   );
+  useEffect(() => {
+    if (!open) return;
+    if (recentQuickSources.length || renderedSources.length) {
+      primeCachedSourceIcons(recentQuickSources.length ? [...recentQuickSources, ...renderedSources] : renderedSources);
+    }
+  }, [open, recentQuickSources, renderedSources]);
   const hasMoreSources = orderedSources.length > visibleLimit;
   useEffect(() => {
     if (!open || !hasMoreSources) return;
@@ -322,9 +347,10 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                   />
                   {organization.groups.length > 0 && (
                     <div
+                      ref={groupBarRef}
                       role="group"
                       aria-label={tr("settings.filterByGroup")}
-                      className={isMobile ? "flex items-center gap-2 overflow-x-auto pb-0.5" : "flex flex-wrap items-center gap-1.5"}
+                      className={isMobile ? "flex items-center gap-2 overflow-x-auto pb-0.5" : "flex flex-wrap items-center gap-1.5 max-h-28 overflow-y-auto"}
                     >
                       <Button
                         type="button"
@@ -342,15 +368,16 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                         <Button
                           key={group.id}
                           type="button"
+                          title={group.name}
                           aria-pressed={activeGroupFilter === group.id}
                           onClick={() => setGroupFilter(group.id)}
                           className={
                             isMobile
-                              ? "ios-filter-pill is-toolbar-action min-h-11 shrink-0 whitespace-nowrap max-w-[180px] truncate"
-                              : "ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap max-w-[180px] truncate"
+                              ? "ios-filter-pill is-toolbar-action min-h-11 shrink-0 max-w-full"
+                              : "ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 max-w-full"
                           }
                         >
-                          {group.name}
+                          <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{group.name}</span>
                         </Button>
                       ))}
                     </div>
@@ -389,7 +416,7 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                 const entry = organizationEntry(organization, src.id);
                 const displayName = sourceDisplayName(src, organization);
                 const origName = entry.alias && entry.alias !== src.name ? src.name : "";
-                const groupName = entry.groupId ? groupNames.get(entry.groupId) : undefined;
+                const groupLabel = formatI18nList(groupIdsOf(entry).map((id) => groupNames.get(id) ?? ""));
                 const checkResult = sourceCheckFor(checks, src);
                 const healthLabel = checkResult
                   ? checkResult.result === "passed"
@@ -413,12 +440,18 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                     disabled={!!busyId}
                     onFocus={() => setFocusedId(src.id)}
                     onClick={() => void selectSource(src.id, displayName, src.active)}
-                    className={`${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-3 transition-colors pressable ${
+                    className={`source-switch-row ${showSiteAccessShortcut ? "flex-1 min-w-0" : "w-full"} min-h-12 px-3 py-2.5 rounded-(--r-md) text-left flex items-center justify-between gap-2.5 transition-colors pressable ${
                       src.active
-                        ? "bg-pc text-on-pc inset-ring inset-ring-accent"
+                        ? "is-active bg-pc text-on-pc inset-ring inset-ring-accent"
                         : "bg-s2 text-on"
                     }`}
                   >
+                    <SourceIconBadge
+                      source={src}
+                      displayName={displayName}
+                      active={src.active}
+                      size="md"
+                    />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {entry.pinned && <IPin size={12} className="shrink-0 text-primary" aria-hidden="true" />}
@@ -445,9 +478,13 @@ export default function SourceQuickSwitcher({ open, onClose, onManage }: {
                           <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-s3 text-[10px] font-medium text-mut">{tr("common.demo")}</span>
                         )}
                       </div>
-                      {(groupName || origName || entry.note) && (
-                        <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-mut">
-                          {groupName && <span className="shrink-0 px-1.5 py-px rounded-md bg-s3 text-[11px]">{groupName}</span>}
+                      {(groupLabel || origName || entry.note) && (
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-[12px] text-mut">
+                          {groupLabel && (
+                            <span className="min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] px-1.5 py-px rounded-md bg-s3 text-[11px]">
+                              {groupLabel}
+                            </span>
+                          )}
                           {origName && <span className="shrink-0 truncate max-w-[45%]">{origName}</span>}
                           {entry.note && <span className="truncate">{entry.note}</span>}
                         </div>

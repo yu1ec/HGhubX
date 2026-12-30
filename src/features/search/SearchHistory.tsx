@@ -101,9 +101,6 @@ export function SearchHistory({ items, onPick, onRemove, onClear, className = ""
           )}
         </div>
       </div>
-      {!isMobile && (
-        <p className="mt-1 text-[12px] leading-relaxed text-mut">{tr("search.desktopHistoryHint")}</p>
-      )}
       <div className="flex flex-wrap gap-2 mt-2.5">
         {items.map((term) => {
           const chipButton = (

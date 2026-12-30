@@ -36,6 +36,11 @@ impl BridgePlugin for WindowBridgePlugin {
             handle_deep_link(payload);
             return event.respond(WindowAckResponse { ok: true });
         }
+        if event.name() == "system-bold-text" {
+            let payload: SystemBoldTextEvent = event.decode()?;
+            handle_system_bold_text(payload);
+            return event.respond(WindowAckResponse { ok: true });
+        }
         Err(Error::from_reason(format!(
             "Unsupported hghubx.window event '{}'",
             event.name()
@@ -50,6 +55,33 @@ pub struct DeepLinkEvent {
 }
 
 impl_bridge_napi_type!(DeepLinkEvent, "hghubx.window.DeepLinkEvent");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct SystemBoldTextEvent {
+    pub enabled: bool,
+}
+
+impl_bridge_napi_type!(SystemBoldTextEvent, "hghubx.window.SystemBoldTextEvent");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct EmptyWindowRequest {
+    pub dummy: bool,
+}
+
+impl_bridge_napi_type!(EmptyWindowRequest, "hghubx.window.EmptyWindowRequest");
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct FontWeightScaleResponse {
+    pub scale: f64,
+}
+
+impl_bridge_napi_type!(
+    FontWeightScaleResponse,
+    "hghubx.window.FontWeightScaleResponse"
+);
 
 #[napi(object)]
 #[derive(Clone, Debug)]
@@ -149,6 +181,15 @@ impl_bridge_napi_type!(
     "hghubx.window.BrowserFetchClearRequest"
 );
 
+fn handle_system_bold_text(payload: SystemBoldTextEvent) {
+    let app = APP_HANDLE.read().ok().and_then(|guard| guard.clone());
+    let Some(app) = app else {
+        return;
+    };
+    use tauri::Emitter;
+    let _ = app.emit("hg:system-bold-text", payload.enabled);
+}
+
 fn handle_deep_link(payload: DeepLinkEvent) {
     let trimmed = payload.url.trim();
     if trimmed.is_empty()
@@ -188,6 +229,29 @@ pub(crate) fn system_theme() -> Option<&'static str> {
         ColorMode::Dark => Some("dark"),
         ColorMode::Light => Some("light"),
         ColorMode::NoSet => None,
+    }
+}
+
+pub(crate) async fn system_bold_text() -> Option<bool> {
+    let ohos_app = {
+        let Ok(guard) = tauri::ohos::APP.lock() else {
+            return None;
+        };
+        guard.clone()
+    }?;
+    let bridge = ohos_app.bridge().ok()?;
+    let resp = bridge
+        .call_async::<WindowBridgePlugin, EmptyWindowRequest, FontWeightScaleResponse>(
+            "get-font-weight-scale",
+            EmptyWindowRequest { dummy: false },
+            BridgeCallOptions::default(),
+        )
+        .await
+        .ok()?;
+    if resp.scale.is_finite() && resp.scale > 0.0 {
+        Some(resp.scale > 1.05)
+    } else {
+        None
     }
 }
 

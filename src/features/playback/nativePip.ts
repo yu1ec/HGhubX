@@ -1,3 +1,6 @@
+import { listen } from "@tauri-apps/api/event";
+import { isIos } from "../../shared/api/api";
+
 export type NativePipEventDetail = {
   active: boolean;
   dismissed: boolean;
@@ -43,6 +46,8 @@ const listeners = new Set<(detail: NativePipEventDetail) => void>();
 const dismissHandlers = new Set<() => void>();
 
 let listenerBound = false;
+let iosTauriPipListenerBound = false;
+let iosNativePipToggle: ((wantStart: boolean) => boolean) | null = null;
 let nativePipActive = false;
 let probedBridge: AndroidPipBridge | undefined;
 let supportedBridge: AndroidPipBridge | undefined;
@@ -265,6 +270,35 @@ function ensureNativePipListener(): void {
     // Capture phase ensures cached PiP state reconciles before bubble-phase playback visibility handlers.
     document.addEventListener("visibilitychange", syncNativePipFromBridge, true);
   }
+  if (isIos && !iosTauriPipListenerBound && "__TAURI_INTERNALS__" in win) {
+    iosTauriPipListenerBound = true;
+    void listen<Partial<NativePipEventDetail>>("hg:ios-native-pip", (event) => {
+      const payload = event.payload;
+      const active = Boolean(payload?.active);
+      const dismissed = !active && Boolean(payload?.dismissed);
+      applyNativePipState(active, dismissed);
+    }).catch(() => {
+      iosTauriPipListenerBound = false;
+    });
+  }
+}
+
+export function registerIosNativePipController(toggle: (wantStart: boolean) => boolean): () => void {
+  ensureNativePipListener();
+  iosNativePipToggle = toggle;
+  return () => {
+    if (iosNativePipToggle === toggle) iosNativePipToggle = null;
+  };
+}
+
+export function hasIosNativePipController(): boolean {
+  return isIos && iosNativePipToggle !== null;
+}
+
+export function toggleIosNativePip(): boolean {
+  ensureNativePipListener();
+  if (!iosNativePipToggle) return false;
+  return iosNativePipToggle(!isNativePipActive());
 }
 
 /** True only on Android 8+ devices with system Picture-in-Picture support via the native bridge. */

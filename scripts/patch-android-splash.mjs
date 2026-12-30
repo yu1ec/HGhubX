@@ -536,7 +536,7 @@ if (existsSync(manifestPath)) {
     } else {
       nextActTag = nextActTag.replace(/(\s*\/?>)$/, ' android:supportsPictureInPicture="true"$1');
     }
-    const requiredConfigTokens = ["orientation", "screenSize", "smallestScreenSize", "screenLayout"];
+    const requiredConfigTokens = ["orientation", "screenSize", "smallestScreenSize", "screenLayout", "fontWeightAdjustment"];
     const cfgMatch = nextActTag.match(/(\sandroid:configChanges\s*=\s*)(["'])([^"']*)\2/);
     if (cfgMatch) {
       const tokens = cfgMatch[3].split("|").map((t) => t.trim()).filter(Boolean);
@@ -686,6 +686,8 @@ class MainActivity : TauriActivity() {
   private val insetsRetryRunnables = ArrayList<Runnable>(3)
   private var lastPushedInsetsScript = ""
   private var lastPushedInsetsWebView: WebView? = null
+  private var lastPushedBoldTextValue = ""
+  private var lastPushedBoldTextWebView: WebView? = null
   private val deepLinkLock = Any()
   @Volatile private var pendingDeepLink: String? = null
   private var deepLinkGen = 0L
@@ -770,15 +772,18 @@ class MainActivity : TauriActivity() {
 
   private fun scheduleBackgroundResume() {
     val token = ++bgResumeToken
-    for (delay in longArrayOf(80L, 260L)) {
+    val startedAt = SystemClock.elapsedRealtime()
+    for (delay in longArrayOf(80L, 260L, 800L, 1800L)) {
       mainHandler.postDelayed({
         if (token != bgResumeToken || isFinishing || isDestroyed) return@postDelayed
         val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
         if (!backgroundPlayActive || inPip || lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
           return@postDelayed
         }
-        val wv = currentWebView() ?: return@postDelayed
-        wakeMainWebView(wv)
+        // Never replay stale callbacks after deep sleep or compete with calls/other media.
+        if (SystemClock.elapsedRealtime() - startedAt > 2500L) return@postDelayed
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return@postDelayed
+        if (audio.mode != android.media.AudioManager.MODE_NORMAL || audio.isMusicActive) return@postDelayed
         dispatchMediaAction("bg_resume", null, null)
       }, delay)
     }
@@ -787,6 +792,13 @@ class MainActivity : TauriActivity() {
   private fun dispatchMediaAction(action: String, positionMs: Long?, deltaMs: Long?) {
     runOnUiThread {
       if (isFinishing || isDestroyed) return@runOnUiThread
+      if (action == "screen_off") {
+        if (backgroundPlayActive && !inNativePip && !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          scheduleBackgroundResume()
+        }
+        return@runOnUiThread
+      }
+      if (action == "pause" || action == "stop" || action == "toggle") ++bgResumeToken
       val wv = currentWebView() ?: return@runOnUiThread
       val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this))
       if ((backgroundPlayActive || inPip || action == "play" || action == "toggle") &&
@@ -1126,6 +1138,9 @@ class MainActivity : TauriActivity() {
     fun lastUpdateInstallDiag(): String = lastUpdateInstallDiag
 
     @JavascriptInterface
+    fun getFontWeightAdjustment(): Int = currentFontWeightAdjustment()
+
+    @JavascriptInterface
     fun moveToBackground(): Boolean {
       if (isFinishing || isDestroyed) return false
       runOnUiThread {
@@ -1258,15 +1273,10 @@ class MainActivity : TauriActivity() {
           controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
           controller.show(WindowInsetsCompat.Type.systemBars())
-          DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
+          applySystemBarTheme(lastSystemBarDark)
         }
         findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
       }
-    }
-
-    @JavascriptInterface
-    fun getDynamicColorPalette(): String {
-      return DynamicColorBridge.readPaletteJson(this@MainActivity)
     }
 
     @JavascriptInterface
@@ -1275,7 +1285,7 @@ class MainActivity : TauriActivity() {
       if (isFinishing || isDestroyed) return
       runOnUiThread {
         if (isFinishing || isDestroyed) return@runOnUiThread
-        DynamicColorBridge.applySystemBarTheme(window, dark)
+        applySystemBarTheme(dark)
       }
     }
 
@@ -1291,6 +1301,7 @@ class MainActivity : TauriActivity() {
       MediaPlaybackService.clear(applicationContext)
       runOnUiThread {
         if (isFinishing || isDestroyed) return@runOnUiThread
+        com.hghubx.media.NativePlayerBridge.backgroundChanged(this@MainActivity)
         ++bgResumeToken
         val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
         if (!backgroundPlayActive && !downloadKeepAlive && !inPip && !webViewKeptResumedForPip &&
@@ -1309,6 +1320,7 @@ class MainActivity : TauriActivity() {
       backgroundPlayActive = active
       runOnUiThread {
         if (isFinishing || isDestroyed) return@runOnUiThread
+        com.hghubx.media.NativePlayerBridge.backgroundChanged(this@MainActivity)
         val inPip = inNativePip || (::pipHelper.isInitialized && pipHelper.isInPipMode(this@MainActivity))
         if (!backgroundPlayActive) {
           ++bgResumeToken
@@ -1462,12 +1474,15 @@ class MainActivity : TauriActivity() {
       webView.addJavascriptInterface(CacheBridge(webView), "__HG_CACHE__")
       webView.addJavascriptInterface(AppBridge(), "__HG_ANDROID__")
       SourceFileImports.attach(webView)
-      DynamicColorBridge.pushToWebView(this, webView, force = true)
+      pushSystemBoldTextToWebView(webView, force = true)
     } catch (_: Throwable) {}
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    if (!isDuplicateInstance) {
+      com.hghubx.media.NativePlayerBridge.bind(this, webView) { backgroundPlayActive }
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       try {
         webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -1479,6 +1494,8 @@ class MainActivity : TauriActivity() {
     try { webView.resumeTimers() } catch (_: Throwable) {}
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
+    lastPushedBoldTextValue = ""
+    lastPushedBoldTextWebView = null
     insetsRetriesScheduledFor = null
     insetsAppliedFor = null
     lastLayoutImeBottom = -1
@@ -1641,9 +1658,45 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private fun pushDynamicColor(content: View) {
+  private fun applySystemBarTheme(dark: Boolean) {
+    try {
+      WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+      }
+    } catch (_: Throwable) {}
+  }
+
+  private fun currentFontWeightAdjustment(config: Configuration = resources.configuration): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return -1
+    val adj = config.fontWeightAdjustment
+    return if (adj == Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) 0 else adj.coerceIn(0, 500)
+  }
+
+  private fun pushSystemBoldTextToWebView(
+    wv: WebView,
+    config: Configuration = resources.configuration,
+    force: Boolean = false,
+  ) {
+    val adj = currentFontWeightAdjustment(config)
+    val valueJs = if (adj < 0) "null" else if (adj > 0) "true" else "false"
+    if (!force && wv === lastPushedBoldTextWebView && valueJs == lastPushedBoldTextValue) return
+    lastPushedBoldTextWebView = wv
+    lastPushedBoldTextValue = valueJs
+    val script = "(function(){window.__HG_SYSTEM_BOLD_TEXT__=" + valueJs +
+      ";window.dispatchEvent(new CustomEvent('hg:system-bold-text',{detail:" + valueJs + "}));})();"
+    try {
+      wv.evaluateJavascript(script, null)
+    } catch (_: Throwable) {}
+  }
+
+  private fun pushSystemBoldText(
+    content: View,
+    config: Configuration = resources.configuration,
+    force: Boolean = false,
+  ) {
     val wv = (backWebView?.takeIf { it.isAttachedToWindow } ?: findWebView(content)) ?: return
-    DynamicColorBridge.pushToWebView(this, wv)
+    pushSystemBoldTextToWebView(wv, config, force)
   }
 
   private fun pushInsets(content: View, force: Boolean = false) {
@@ -1754,7 +1807,9 @@ class MainActivity : TauriActivity() {
     if (::browserFetchClient.isInitialized) {
       browserFetchClient.onHostResumed()
     }
-    findViewById<View>(android.R.id.content)?.let { pushDynamicColor(it) }
+    findViewById<View>(android.R.id.content)?.let {
+      pushSystemBoldText(it)
+    }
     webViewKeptResumedForPip = false
     webViewKeptResumedForBrowserFetch = false
     if (pipExitedAwaitingResume) {
@@ -1816,7 +1871,6 @@ class MainActivity : TauriActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
       }
     }
-    DynamicColorBridge.invalidateCache()
     if (::browserFetchClient.isInitialized) {
       browserFetchClient.pauseIdleSessions()
     }
@@ -1867,7 +1921,6 @@ class MainActivity : TauriActivity() {
     }
     portraitWaitPending = false
     stopPortraitWaiter()
-    DynamicColorBridge.clearWebViewCache(backWebView)
     cancelInsetsRetries(hookedWebView)
     findViewById<View>(android.R.id.content)?.removeCallbacks(imeLayoutCheckRunnable)
     pendingImeLayoutCheck = false
@@ -1878,6 +1931,8 @@ class MainActivity : TauriActivity() {
     insetsAppliedFor = null
     lastPushedInsetsScript = ""
     lastPushedInsetsWebView = null
+    lastPushedBoldTextValue = ""
+    lastPushedBoldTextWebView = null
     backgroundPlayActive = false
     downloadKeepAlive = false
     inNativePip = false
@@ -1903,14 +1958,13 @@ class MainActivity : TauriActivity() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     if (isDuplicateInstance) return
-    DynamicColorBridge.invalidateCache()
-    DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
+    applySystemBarTheme(lastSystemBarDark)
     val content = findViewById<View>(android.R.id.content) ?: return
     ViewCompat.requestApplyInsets(content)
     pushInsets(content)
-    pushDynamicColor(content)
+    pushSystemBoldText(content, newConfig)
     content.postDelayed({
-      DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
+      applySystemBarTheme(lastSystemBarDark)
       pushInsets(content)
     }, 80L)
   }
@@ -1947,7 +2001,7 @@ class MainActivity : TauriActivity() {
     }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
-    DynamicColorBridge.applySystemBarTheme(window, lastSystemBarDark)
+    applySystemBarTheme(lastSystemBarDark)
     pipHelper = PictureInPictureHelper { action ->
       dispatchMediaAction(action, null, null)
     }
@@ -2022,7 +2076,10 @@ class MainActivity : TauriActivity() {
   };
   syncAndroidHelper("SourceFileImports.kt", "缺少 Android 视频源文件接收器");
   syncAndroidHelper("SourceImportProxyActivity.kt", "缺少 Android 外部导入中转 Activity");
-  syncAndroidHelper("DynamicColorBridge.kt", "缺少 Android 动态取色桥接");
+  const generatedDynamicColor = join(dirname(appActivityPath), "DynamicColorBridge.kt");
+  if (existsSync(generatedDynamicColor)) {
+    unlinkSync(generatedDynamicColor);
+  }
   syncAndroidHelper("MediaPlaybackService.kt", "缺少 Android 媒体播放前台服务");
   syncAndroidHelper("DownloadKeepAliveService.kt", "缺少 Android 下载保活前台服务");
   syncAndroidHelper("PictureInPictureHelper.kt", "缺少 Android 画中画辅助模块");
@@ -2034,6 +2091,8 @@ class MainActivity : TauriActivity() {
   syncAndroidHelper("LanNetworkBridge.kt", "缺少 Android 局域网网卡桥接模块");
   // Also accept projects already generated with previous versions of this bridge.
   const previousPatchedHashes = new Set([
+    "ccc74980d32f923b06321307ba3047050c3be0f829ba11d6929163bf3725553b",
+    "b09ed13318fa4c0fd3675364b791d18f7943b19929f9062e06c1fd11e8ae5d15",
     "9c299f3708da366bd7b17fe181ff77a213ace1a66af1a244ca5122944fd00d7e",
     "52a0435284e8cd76196b4e73ab2f8394f041675f7736af31e6c083aae4e72c31",
     "fd5f83e7377db5344964105d5a5eeaf332c598080ac1820c07e596c65b9f60e4",
@@ -2074,6 +2133,7 @@ class MainActivity : TauriActivity() {
     "12c366b9e3b50178b430597fa00f505644d697131eaf1d7fe55bfae1c6082962",
     "eee4c40c2c0482cac1b721fa81171f3bf422dcc2b24e224edec979c18452f477",
     "494194cf5b1d66d01fe377e4a57698f8c4011a260c0bc7fc1c37af5047502355",
+    "229da790c74873de0f8d20c239718c7d8180245f2b2eb512f69d1179981002df",
   ]);
   const expectedTemplate = withAndroidPackage(templateActivity);
   const expectedPatched = withAndroidPackage(patchedActivity);
@@ -2092,6 +2152,17 @@ class MainActivity : TauriActivity() {
 const androidAppDir = join(root, "src-tauri", "gen", "android", "app");
 const gradlePath = join(androidAppDir, "build.gradle.kts");
 if (existsSync(gradlePath)) {
+  // build-android-tv runs this shared hook before patch-android-tv. Both
+  // editions need the same kept package and a single, pinned decoder module.
+  const mediaDir = join(androidAppDir, "src", "main", "java", "com", "hghubx", "media");
+  mkdirSync(mediaDir, { recursive: true });
+  for (const name of ["NativePlayerBridge.kt", "NativeSegment.kt"]) {
+    const source = join(root, "src-tauri", "android", name);
+    const target = join(mediaDir, name);
+    const code = readFileSync(source, "utf8");
+    if (!/^package com\.hghubx\.media\r?\n/.test(code)) fail(source, "播放器 JNI 包名不匹配");
+    if (!existsSync(target) || readFileSync(target, "utf8") !== code) writeFileSync(target, code);
+  }
   const proguardPath = join(androidAppDir, "proguard-hghubx.pro");
   const proguardRules = `-keep class com.hghubx.** { *; }
 -keep class com.pghugx.** { *; }
@@ -2144,6 +2215,20 @@ if (existsSync(gradlePath)) {
 
   const gradleRaw = readFileSync(gradlePath, "utf8");
   let gradleNext = gradleRaw;
+  const media3 = 'implementation("androidx.media3:media3-exoplayer:1.6.1") { version { strictly("1.6.1") } }';
+  const media3Hls = 'implementation("androidx.media3:media3-exoplayer-hls:1.6.1") { version { strictly("1.6.1") } }';
+  const missingMedia3 = [];
+  if (!gradleNext.includes(media3)) {
+    if (gradleNext.includes("androidx.media3:media3-exoplayer:")) fail(gradlePath, "已有不同的 Media3 依赖");
+    missingMedia3.push(media3);
+  }
+  if (!gradleNext.includes(media3Hls)) {
+    if (gradleNext.includes("androidx.media3:media3-exoplayer-hls:")) fail(gradlePath, "已有不同的 Media3 HLS 依赖");
+    missingMedia3.push(media3Hls);
+  }
+  if (missingMedia3.length > 0) {
+    gradleNext = gradleNext.trimEnd() + `\n\ndependencies {\n    ${missingMedia3.join("\n    ")}\n}\n`;
+  }
   // Migrate deprecated defaultConfig.resourceConfigurations from earlier patched projects.
   gradleNext = gradleNext.replace(/\n[ \t]*resourceConfigurations\s*\+=\s*listOf\([^\n]*\)/g, "");
   const localeFilterLine = 'localeFilters += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")';

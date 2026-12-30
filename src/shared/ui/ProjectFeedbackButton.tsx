@@ -33,15 +33,15 @@ export default function ProjectFeedbackButton({ channel, className = "" }: {
 
   return (
     <Button onClick={() => void open()}
-      className={`w-full min-h-11 flex items-center gap-2 rounded-(--r-sm) text-left pressable ${issues ? "bg-pc text-on-pc px-2.5" : "text-on"} ${className}`}>
-      {issues ? <IInfo size={16} /> : <ISendF size={15} className="text-mut" />}
-      <span className={`min-w-0 flex-1 text-[13px] ${issues ? "font-semibold" : ""}`}>
+      className={`w-full min-h-11 flex items-center gap-2 rounded-(--r-sm) text-left text-on pressable ${className}`}>
+      {issues ? <IInfo size={16} className="text-mut shrink-0" /> : <ISendF size={15} className="text-mut shrink-0" />}
+      <span className="min-w-0 flex-1 text-[13px]">
         {issues ? tr("shared.troubleImporting") : tr("shared.joinTheTelegramFeedbackGroup")}
       </span>
       {issues ? (
         <>
-          <span className="shrink-0 text-[12px] font-semibold">GitHub Issues</span>
-          <IChevR size={14} />
+          <span className="shrink-0 text-[12px] text-mut font-medium">GitHub Issues</span>
+          <IChevR size={14} className="text-mut shrink-0" />
         </>
       ) : <span className="shrink-0 text-[12px] text-primary">{tr("shared.open")}</span>}
     </Button>

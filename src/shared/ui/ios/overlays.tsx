@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { platform } from "../../api/api";
 import { Button } from "./controls";
@@ -173,21 +173,39 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
       }
       return panel;
     };
+    const scrollFieldIntoView = (field: HTMLElement) => {
+      // Move only the nearest scrollable ancestor inside the panel, not the background or visual viewport.
+      const scroller = findScroller(field);
+      const rect = field.getBoundingClientRect();
+      const viewport = scroller.getBoundingClientRect();
+      if (rect.bottom > viewport.bottom) scroller.scrollTop += rect.bottom - viewport.bottom + 12;
+      else if (rect.top < viewport.top) scroller.scrollTop += rect.top - viewport.top - 12;
+    };
     const observer = new ResizeObserver(() => {
       const nextHeight = panel.clientHeight;
       const shrank = nextHeight < height;
       height = nextHeight;
       const active = document.activeElement;
       if (!shrank || !(active instanceof HTMLElement) || !active.matches("input, textarea") || !panel.contains(active)) return;
-      // Move only the nearest scrollable ancestor inside the panel, not the background or visual viewport.
-      const scroller = findScroller(active);
-      const field = active.getBoundingClientRect();
-      const viewport = scroller.getBoundingClientRect();
-      if (field.bottom > viewport.bottom) scroller.scrollTop += field.bottom - viewport.bottom + 12;
-      else if (field.top < viewport.top) scroller.scrollTop += field.top - viewport.top - 12;
+      scrollFieldIntoView(active);
     });
+    let focusRaf = 0;
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.matches("input, textarea") || !panel.contains(target)) return;
+      if (focusRaf) window.cancelAnimationFrame(focusRaf);
+      focusRaf = window.requestAnimationFrame(() => {
+        focusRaf = 0;
+        if (document.activeElement === target && panel.contains(target)) scrollFieldIntoView(target);
+      });
+    };
     observer.observe(panel);
-    return () => observer.disconnect();
+    panel.addEventListener("focusin", onFocusIn);
+    return () => {
+      observer.disconnect();
+      panel.removeEventListener("focusin", onFocusIn);
+      if (focusRaf) window.cancelAnimationFrame(focusRaf);
+    };
   }, [open, mounted, host, avoidNativeKeyboard]);
   useLayoutEffect(() => {
     const element = ref.current;
@@ -255,6 +273,92 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
       } else if (next) focusLayer(next);
     };
   }, [open, mounted, host, token, ancestors]);
+  const gripDragRef = useRef<{
+    id: number;
+    startY: number;
+    lastY: number;
+    lastTime: number;
+    vy: number;
+    dy: number;
+    panel: HTMLElement;
+    resetTimer: number;
+  } | null>(null);
+  const clearGripTransform = (panel: HTMLElement | null) => {
+    if (!panel) return;
+    panel.style.transform = "";
+    panel.style.transition = "";
+  };
+  useEffect(() => () => {
+    const drag = gripDragRef.current;
+    if (drag) {
+      window.clearTimeout(drag.resetTimer);
+      clearGripTransform(drag.panel);
+      gripDragRef.current = null;
+    }
+  }, []);
+  const onGripPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (kind !== "sheet" || !canDismiss.current || !event.isPrimary) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const panel = ref.current?.querySelector<HTMLElement>("[role=dialog]");
+    if (!panel) return;
+    event.stopPropagation();
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    if (gripDragRef.current) window.clearTimeout(gripDragRef.current.resetTimer);
+    panel.style.transition = "none";
+    gripDragRef.current = {
+      id: event.pointerId,
+      startY: event.clientY,
+      lastY: event.clientY,
+      lastTime: performance.now(),
+      vy: 0,
+      dy: 0,
+      panel,
+      resetTimer: 0,
+    };
+  };
+  const onGripPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = gripDragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dy = Math.max(0, event.clientY - drag.startY);
+    const now = performance.now();
+    const dt = now - drag.lastTime;
+    if (dt >= 4) {
+      const instant = (event.clientY - drag.lastY) / dt;
+      drag.vy = drag.vy * 0.55 + instant * 0.45;
+      drag.lastY = event.clientY;
+      drag.lastTime = now;
+    }
+    drag.dy = dy;
+    drag.panel.style.transform = dy > 0 ? `translate3d(0, ${Math.round(dy)}px, 0)` : "";
+  };
+  const finishGripDrag = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const drag = gripDragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch { /* ignore */ }
+    const panel = drag.panel;
+    const dy = drag.dy;
+    const vy = drag.vy;
+    gripDragRef.current = null;
+    const threshold = Math.min(110, Math.max(64, panel.offsetHeight * 0.28));
+    if (!cancelled && canDismiss.current && (dy >= threshold || (dy >= 36 && vy >= 0.45))) {
+      clearGripTransform(panel);
+      close.current();
+      return;
+    }
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || dy <= 0) {
+      clearGripTransform(panel);
+      return;
+    }
+    panel.style.transition = "transform 200ms cubic-bezier(.22, 1, .36, 1)";
+    panel.style.transform = "translate3d(0, 0, 0)";
+    window.setTimeout(() => clearGripTransform(panel), 210);
+  };
   if (!mounted || !host) return null;
   return createPortal(
     <LayerContext.Provider value={descendants}>
@@ -273,7 +377,16 @@ function DialogFrame({ open, onClose, children, kind, sheetVariant, width, label
             data-confirm-dialog={confirmDialog ? "true" : undefined}
             tabIndex={-1} className={`ios-dialog ${className ?? ""}`.trim()} onKeyDown={event => event.stopPropagation()}
             style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>
-            {kind === "sheet" && <div className="ios-sheet-grip" aria-hidden="true" />}
+            {kind === "sheet" && (
+              <div
+                className="ios-sheet-grip"
+                aria-hidden="true"
+                onPointerDown={onGripPointerDown}
+                onPointerMove={onGripPointerMove}
+                onPointerUp={(e) => finishGripDrag(e, false)}
+                onPointerCancel={(e) => finishGripDrag(e, true)}
+              />
+            )}
             {children}
           </div>
         </div>

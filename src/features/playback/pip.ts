@@ -1,4 +1,4 @@
-import { isAndroid } from "../../shared/api/api";
+import { isAndroid, isIos } from "../../shared/api/api";
 import { tr } from "../../shared/i18n";
 import {
   enterDesktopMiniPip,
@@ -9,10 +9,12 @@ import {
 } from "../../shared/model/desktopMiniPip";
 import {
   enterNativePip,
+  hasIosNativePipController,
   isNativePipActive,
   isNativePipSupported,
   setPipTargetVideo,
   subscribeNativePip,
+  toggleIosNativePip,
 } from "./nativePip";
 import {
   isAnyWebPipActive,
@@ -35,6 +37,7 @@ export function isManualPipSupported(video?: HTMLVideoElement | null): boolean {
   if (import.meta.env.VITE_APP_EDITION === "tv") return false;
   if (isDesktopMiniPipSupported()) return true;
   if (isAndroid && isNativePipSupported()) return true;
+  if (isIos && hasIosNativePipController()) return true;
   return isWebPipSupported(video);
 }
 
@@ -89,6 +92,19 @@ export function toggleUniversalPip(
     opts.onBeforeEnter?.();
     setPipTargetVideo(video);
     if (!enterNativePip()) {
+      opts.onNotice?.(tr("player.pipUnavailable"));
+    }
+    return;
+  }
+
+  if (isIos && hasIosNativePipController()) {
+    if (!video || video.readyState < 1) {
+      opts.onNotice?.(tr("player.pipWaitForVideo"));
+      return;
+    }
+    if (!isNativePipActive()) opts.onBeforeEnter?.();
+    setPipTargetVideo(video);
+    if (!toggleIosNativePip()) {
       opts.onNotice?.(tr("player.pipUnavailable"));
     }
     return;

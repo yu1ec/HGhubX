@@ -1414,7 +1414,6 @@ impl Mp4CencIndex {
     /// `<= buf_end` that does not split any encrypted CBC sample across the end
     /// of `[buf_start, buf_end)` so `[buf_start, safe_end)` can be decrypted and
     /// emitted immediately while `[safe_end, buf_end)` waits for the next chunk.
-    #[cfg(any(target_os = "linux", target_os = "ios", test))]
     pub(crate) fn cbc_flushable_end(&self, buf_start: u64, buf_end: u64) -> u64 {
         if !self.has_cbc || buf_end <= buf_start || self.samples.is_empty() {
             return buf_end;

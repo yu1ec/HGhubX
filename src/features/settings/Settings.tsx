@@ -1,12 +1,12 @@
 import { Button, SegmentedControl, TextArea } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, APP_VERSION, hostOf, isMobile, isPictureEnhanceSupported, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { useAccount, useHistory, useNavigationStack, usePreferences, useSourceState, useToast } from "../../shared/model/store";
 import { sourceDisplayName } from "../../shared/model/sourceOrganization";
 import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
-import { PageCoveredContext } from "../../shared/model/pageVisibility";
+import { PageCoveredContext, PageEnteringContext } from "../../shared/model/pageVisibility";
 import { clearFavoriteSnapshots } from "../../shared/model/favoriteDetailCache";
 import { ConfirmDialog, DialogHeader, Empty, Modal, Toggle } from "../../shared/ui/ui";
 import { LocalSearchInput } from "../../shared/ui/LocalSearchInput";
@@ -24,35 +24,36 @@ import { clearPlaybackLog, exportPlaybackLog, formatLogSize, initPlaybackLog, LO
 import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagReport";
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
-import {
-  DYNAMIC_COLOR_SPECS,
-  DYNAMIC_COLOR_STYLES,
-  type DynamicColorSpec,
-  type DynamicColorStyle,
-} from "../../shared/lib/dynamicColor";
+import { BOLD_TEXT_PREFERENCES, useBoldText } from "../../shared/lib/boldText";
 import { isAmbientGlowSupported } from "../playback/AmbientGlow";
 import { isBalanceVolumeSupported } from "../playback/balanceVolume";
 import { requestAndroidNotificationPermission } from "../playback/mediaSession";
 import { isNativePipSupported } from "../playback/nativePip";
+import { PLAYBACK_RATES } from "../playback/playbackRates";
 import { PictureEnhanceSetting } from "../playback/PictureEnhanceSetting";
+import { AutoplaySetting } from "../playback/AutoplaySetting";
 import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
+import SleepTimerSetting from "./SleepTimerSetting";
 import DanmakuSettings from "../danmaku/DanmakuSettings";
+import { formatSleepRemaining, useSleepTimer } from "../../shared/model/sleepTimer";
 import IdleControlsSetting from "./IdleControlsSetting";
 import PlaybackControlSettings from "./PlaybackControlSettings";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IDesignSpec, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPalette, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, ISwatchBook, IVol, IVolMute } from "../../shared/ui/icons";
-import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
+import { IBack, IBold, IBoltF, IBroom, IChevR, IClock, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeadphones, IHeart, IHome, IInfo, ILayers, ILink, ILockF, IMoon, IPip, IRefresh, ISearch, ISettings, IShare, ISpark, ISun, IVol, IVolMute } from "../../shared/ui/icons";
+import { formatLocaleCompactName, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import MergeDirSettings from "./MergeDirSettings";
 import { DOWNLOAD_CONCURRENCY_OPTIONS, setDownloadConcurrency, useDownloadConcurrency } from "../download/downloadTasks";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
-import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
+import { useDelayedUnmount } from "../../shared/ui/hooks/useDelayedUnmount";
+import { matchSettingGroups, SETTING_CLUSTERS, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
 const LinePicker = lazy(() => import("./LinePicker"));
 const ProxySettings = lazy(() => import("./ProxySettings"));
 const SourceManager = lazy(() => import("./SourceManager"));
 const SiteCookieManagerModal = lazy(() => import("./SiteCookieManagerModal"));
 const LanInterconnect = lazy(() => import("./LanInterconnect"));
+import { EngineChoice } from "../playback/native/EngineChoice";
 const UsageAgreementText = lazy(() => import("../../shared/ui/UsageAgreement").then((m) => ({ default: m.UsageAgreementText })));
 
 function IShield({ size = 16 }: { size?: number }) {
@@ -66,27 +67,29 @@ function IShield({ size = 16 }: { size?: number }) {
 }
 
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
-const DYNAMIC_COLOR_STYLE_GROUPS = [{
-  options: DYNAMIC_COLOR_STYLES.map((style) => ({ value: style, label: style })),
-}] as const;
-const DYNAMIC_COLOR_SPEC_GROUPS = [{
-  options: DYNAMIC_COLOR_SPECS.map((spec) => ({ value: spec, label: spec })),
+const FIXED_PLAYBACK_RATE_GROUPS = [{
+  options: PLAYBACK_RATES.map((rate) => ({ value: String(rate), label: `${rate}×` })),
 }] as const;
 
-function useDelayedUnmount(open: boolean): boolean {
-  const [rendered, setRendered] = useState(open);
-  useEffect(() => {
-    if (open) {
-      setRendered(true);
-      return;
+// 展开时复用在途读取，后台补读跳过已请求项；数据变更则以最新一轮为准。
+function summaryReader<T>(load: () => Promise<T>, apply: (value: T) => void, fail?: () => void) {
+  let latest: { pending: boolean } | undefined;
+  const read = async (reason: "initial" | "open" | "refresh" = "refresh") => {
+    if (reason === "initial" && latest) return;
+    if (reason === "open" && latest?.pending) return;
+    const current = { pending: true };
+    latest = current;
+    try {
+      const value = await load();
+      if (current === latest) apply(value);
+    } catch {
+      if (current === latest) fail?.();
+    } finally {
+      current.pending = false;
     }
-    if (!rendered) return;
-    const reduced = typeof window !== "undefined"
-      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 220);
-    return () => window.clearTimeout(timer);
-  }, [open, rendered]);
-  return open || rendered;
+  };
+  read.reset = () => { latest = undefined; };
+  return read;
 }
 
 /** On narrow mobile phones, 4–5 option labels like "Categories" or "Unlimited" clip inside equal-width segmented tracks; use wrapping 44px filter pills instead. */
@@ -136,18 +139,29 @@ function SettingsOptionPicker({
   );
 }
 
+/** Isolated 1 Hz sleep timer summary so Settings does not re-render every second during countdown. */
+const PlaybackSummaryLine = memo(function PlaybackSummaryLine({ baseSummary }: { baseSummary: string }) {
+  const sleepTimer = useSleepTimer();
+  const sleepPrefix = sleepTimer.mode === "countdown"
+    ? `${tr("sleepTimer.title")} ${formatSleepRemaining(sleepTimer.remainingMs)}`
+    : sleepTimer.mode === "episode"
+      ? `${tr("sleepTimer.title")} · ${tr("sleepTimer.afterEpisodeShort")}`
+      : "";
+  const text = [sleepPrefix, baseSummary].filter(Boolean).join(" · ");
+  return text ? <>{text}</> : null;
+});
+
 /* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, wide, initialSection }: { onBack?: () => void; wide: boolean; initialSection?: "content" }) {
   const covered = useContext(PageCoveredContext);
+  const entering = useContext(PageEnteringContext);
+  const deferSummaries = isMobile && (entering || covered);
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
+  const boldText = useBoldText();
   const {
     theme, themePreference, setTheme,
-    androidUiStyle, androidUiStyleSupported, setAndroidUiStyle,
-    dynamicColor, dynamicColorSupported, setDynamicColor,
-    dynamicColorStyle, setDynamicColorStyle,
-    dynamicColorSpec, setDynamicColorSpec,
-    muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
+    muteOnStartup, setMuteOnStartup, playbackRate, setPlaybackRate, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume,
     startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs,
     hlsAdFilter, setHlsAdFilter,
     hiddenPlaybackButtons, oledGuard, setOledGuard, backgroundPlay, setBackgroundPlay, autoPip, setAutoPip,
@@ -201,6 +215,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const [lanGroupVisited, setLanGroupVisited] = useState(false);
   const [networkGroupVisited, setNetworkGroupVisited] = useState(false);
   const sourceMounted = useDelayedUnmount(sourceOpen);
+  const cookieManagerMounted = useDelayedUnmount(cookieManagerOpen);
+  const lanMounted = useDelayedUnmount(lanOpen);
   useEffect(() => {
     if (lineOpen) setLineVisited(true);
   }, [lineOpen]);
@@ -230,20 +246,19 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const railJumpUntil = useRef(0);
   const masterDetailRef = useRef(masterDetail);
   masterDetailRef.current = masterDetail;
 
   useLayoutEffect(() => {
     const el = pageRef.current;
-    if (!el) return;
+    if (!el || !wide) return;
     const syncWidth = () => setContainerWide(el.clientWidth >= 760 && el.clientHeight > 520);
     syncWidth();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(syncWidth);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [wide]);
 
   useEffect(() => {
     if (!wideDesktop) return;
@@ -295,9 +310,11 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  useEffect(() => {
-    setSearchCollapsed(new Set());
-  }, [normalizedSearch]);
+  const changeSearch = (value: string) => {
+    if (searchCollapsed.size && value.trim() !== normalizedSearch) setSearchCollapsed(new Set());
+    setSearchQuery(value);
+  };
+
   useEffect(() => {
     if (!initialGroup) return;
     setActiveGroup(initialGroup);
@@ -306,7 +323,6 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
       return;
     }
-    railJumpUntil.current = Date.now() + 450;
     const frame = requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialGroup}`);
       target?.scrollIntoView({ block: "start", behavior: "instant" });
@@ -317,25 +333,26 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
 
   const sourceOrganization = useSourceOrganization();
   const sourceHint = activeSource ? `${sourceDisplayName(activeSource, sourceOrganization)} v${activeSource.version}` : "";
-  const readLine = useCallback(() => {
-    api.lineState().then((state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); }).catch(() => setLineError(tr("settings.failedToReadLineTapTo")));
-  }, []);
-  const refreshPeers = useCallback(() => {
-    void api.lanListPeers().then((list) => setPairedCount(list.length)).catch(() => {
-      void api.tvPeerList().then((list) => setPairedCount(list.length)).catch(() => {});
-    });
-  }, []);
-  const readCache = useCallback(() =>
-    api.cacheStats().then((s) => { if (s && typeof s.usedBytes === "number") setCacheInfo(s); }).catch(() => {}),
-  []);
-  const readCookies = useCallback(() =>
-    api.sourceCookieListAll()
-      .then((list) => {
-        const cookies = list.reduce((sum, item) => sum + (item.status.cookieCount || 0), 0);
-        setCookieSummary({ sources: list.length, cookies });
-      })
-      .catch(() => {}),
-  []);
+  const readLine = useMemo(() => summaryReader(
+    api.lineState,
+    (state) => { setLineBase(state.base); setLineError(""); setLineLoaded(true); },
+    () => setLineError(tr("settings.failedToReadLineTapTo")),
+  ), []);
+  const refreshPeers = useMemo(() => summaryReader(
+    () => api.lanListPeers().catch(() => api.tvPeerList()),
+    (list) => setPairedCount(list.length),
+  ), []);
+  const readCache = useMemo(() => summaryReader(
+    api.cacheStats,
+    (stats) => { if (stats && typeof stats.usedBytes === "number") setCacheInfo(stats); },
+  ), []);
+  const readCookies = useMemo(() => summaryReader(
+    api.sourceCookieListAll,
+    (list) => {
+      const cookies = list.reduce((sum, item) => sum + (item.status.cookieCount || 0), 0);
+      setCookieSummary({ sources: list.length, cookies });
+    },
+  ), []);
   const formatCacheBytes = (bytes: number) => {
     if (bytes >= 1024 * 1024 * 1024) {
       return `${(bytes / (1024 * 1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 * 1024 ? 1 : 2).replace(/\.0+$/, "")} GB`;
@@ -350,17 +367,20 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     ? (cacheInfo.unlimited || cacheInfo.limitMb === 0 ? 0 : (cacheInfo.limitMb ?? Math.round(cacheInfo.limitBytes / (1024 * 1024))))
     : 128;
   const cacheUnlimited = cacheLimitMb === 0;
-  // Defer heavy section summary IPCs (disk cache scan, LAN peers, playback log) past first paint.
+  // 手机进场结束后再排空闲任务；主动展开不等待，离场或遮盖时取消排队。
+  const deferLineRead = isMobile && capabilities.lines;
   useEffect(() => {
+    if (deferSummaries) return;
     let cancelled = false;
     let timerId: number | undefined;
     let idleId: number | undefined;
     const run = () => {
       if (cancelled) return;
+      if (deferLineRead) void readLine("initial");
       void initPlaybackLog();
-      refreshPeers();
-      void readCache();
-      void readCookies();
+      void refreshPeers("initial");
+      void readCache("initial");
+      void readCookies("initial");
     };
     if (typeof window.requestIdleCallback === "function") {
       idleId = window.requestIdleCallback(run, { timeout: 220 });
@@ -370,50 +390,52 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
-      if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
-        window.cancelIdleCallback(idleId);
-      }
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
     };
-  }, [refreshPeers, readCache, readCookies]);
+  }, [deferSummaries, deferLineRead, readLine, refreshPeers, readCache, readCookies]);
   useEffect(() => {
-    const onCookiesUpdated = () => { void readCookies(); };
+    const onCookiesUpdated = () => {
+      if (deferSummaries) readCookies.reset();
+      else void readCookies();
+    };
     window.addEventListener("hg:source-cookies-updated", onCookiesUpdated);
     return () => window.removeEventListener("hg:source-cookies-updated", onCookiesUpdated);
-  }, [readCookies]);
+  }, [deferSummaries, readCookies]);
   useEffect(() => {
-    const syncNetwork = () => { if (capabilities.lines) readLine(); setAutoLineOn(autoLineEnabled()); };
-    setAutoLineOn(autoLineEnabled());
-    let rafId: number | null = null;
-    if (capabilities.lines) {
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        readLine();
-      });
+    const syncNetwork = () => {
+      if (deferSummaries) readLine.reset();
+      else if (capabilities.lines) void readLine();
+      setAutoLineOn(autoLineEnabled());
+    };
+    let rafId: number | undefined;
+    if (!capabilities.lines) {
+      readLine.reset();
+    } else if (!isMobile) {
+      rafId = window.requestAnimationFrame(() => { void readLine("initial"); });
     }
     window.addEventListener("hg:line-changed", syncNetwork);
     window.addEventListener("hg:auto-line-changed", syncNetwork);
     window.addEventListener("hg:source-changed", syncNetwork);
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (rafId !== undefined) window.cancelAnimationFrame(rafId);
       window.removeEventListener("hg:line-changed", syncNetwork);
       window.removeEventListener("hg:auto-line-changed", syncNetwork);
       window.removeEventListener("hg:source-changed", syncNetwork);
     };
-  }, [capabilities.lines, readLine]);
+  }, [capabilities.lines, deferSummaries, readLine]);
 
   const showBack = Boolean(onBack) || isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("settings.auto") : theme === "dark" ? tr("settings.dark") : tr("settings.light");
-  const uiStyleSummary = androidUiStyleSupported
-    ? (androidUiStyle === "classic" ? tr("settings.uiStyleClassic") : tr("settings.uiStyleMd3"))
-    : undefined;
+  const boldTextSummary = boldText.resolved ? tr("settings.boldText") : undefined;
   const startupTabLabel = startupTabs.find(([value]) => value === startupTab)?.[1];
-  const languageSummaryText = formatLocaleOptionSummary(getLocaleMeta(locale));
-  const generalSummary = [themeSummary, languageSummaryText, uiStyleSummary, startupTabLabel].filter(Boolean).join(" · ");
+  const languageSummaryText = formatLocaleCompactName(getLocaleMeta(locale));
+  const generalSummary = [themeSummary, boldTextSummary, languageSummaryText, startupTabLabel].filter(Boolean).join(" · ");
   const hasPictureEnhance = isPictureEnhanceSupported();
   const hasAmbientGlow = isAmbientGlowSupported();
   const hasBalanceVolume = isBalanceVolumeSupported();
   const hasAutoPip = isNativePipSupported();
   const playbackSummary = [
+    playbackRate !== 1 && tr("feed.speedXWithValue", playbackRate),
     preferHevc && tr("feed.preferHd"),
     backgroundPlay && tr("settings.backgroundPlay"),
     autoPip && hasAutoPip && tr("settings.autoPip"),
@@ -429,10 +451,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("settings.favoritesWatchHistoryItems", favs.length, history.length);
-  const sourceSummary = [
-    sourceHint || tr("common.notSet"),
-    capabilities.lines && lineBase ? hostOf(lineBase) : "",
-  ].filter(Boolean).join(" · ");
+  const sourceSummary = sourceHint || tr("common.notSet");
   const lanSummary = pairedCount > 0 ? tr("settings.paired", pairedCount) : undefined;
   const networkSummary = strictSecurityReady
     ? (strictSecurity ? tr("settings.strictSecurityMode") : tr("settings.compatibilityMode"))
@@ -453,7 +472,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const visibleGroups = useMemo(
     () => matchSettingGroups(
       normalizedSearch,
-      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasUiStyle: androidUiStyleSupported, hasDynamicColor: dynamicColorSupported, hasAutoPip },
+      { isMobile, hasLines: capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasAutoPip },
       {
         general: generalSummary,
         playback: playbackSummary,
@@ -466,19 +485,59 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
       },
     ),
     [
-      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, androidUiStyleSupported, dynamicColorSupported, hasAutoPip,
+      normalizedSearch, locale, capabilities.lines, hasPictureEnhance, hasAmbientGlow, hasBalanceVolume, hasAutoPip,
       generalSummary, playbackSummary, contentSummary, sourceSummary, lanSummary, networkSummary, storageSummary, diagSummary, aboutSummary,
     ],
   );
   const visibleGroupSet = useMemo(() => new Set(visibleGroups), [visibleGroups]);
   useEffect(() => {
-    if (searchActive && visibleGroupSet.has("storage")) void refreshPlaybackLogStatus();
-  }, [searchActive, visibleGroupSet]);
-  useEffect(() => {
     if (visibleGroups.length && !visibleGroups.includes(activeGroup)) {
       setActiveGroup(visibleGroups[0]);
     }
   }, [activeGroup, visibleGroups]);
+
+  useEffect(() => {
+    const root = contentRef.current;
+    if (!root) return;
+    for (const prev of root.querySelectorAll<HTMLElement>('[data-search-match="true"]')) {
+      prev.removeAttribute("data-search-match");
+    }
+    if (!normalizedSearch) return;
+    const tokens = normalizedSearch.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return;
+    const frame = requestAnimationFrame(() => {
+      const container = contentRef.current;
+      if (!container) return;
+      const rows = [
+        ...container.querySelectorAll<HTMLElement>(
+          ".ios-settings-panel:not([hidden]) .ios-settings-row, .ios-settings-panel:not([hidden]) .ios-appearance-row, .ios-settings-panel:not([hidden]) .ios-settings-disclosure",
+        ),
+      ];
+      const exact = rows.filter((el) => {
+        const text = (el.textContent ?? "").toLowerCase();
+        return tokens.every((token) => text.includes(token));
+      });
+      const matched = exact.length > 0
+        ? exact
+        : rows.filter((el) => {
+          const text = (el.textContent ?? "").toLowerCase();
+          return tokens.some((token) => text.includes(token));
+        });
+      for (const el of matched) el.setAttribute("data-search-match", "true");
+      const first = matched[0];
+      const scroller = scrollRef.current;
+      if (!first || !scroller) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const firstRect = first.getBoundingClientRect();
+      if (firstRect.top < scrollerRect.top + 12 || firstRect.bottom > scrollerRect.bottom - 12) {
+        const reduced = typeof window !== "undefined"
+          && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        const nextTop = Math.max(0, scroller.scrollTop + (firstRect.top - scrollerRect.top) - 72);
+        scroller.scrollTo({ top: nextTop, behavior: reduced ? "instant" : "smooth" });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [normalizedSearch, visibleGroups]);
 
   const showRail = masterDetail;
   const groupIcons: Record<SettingGroup, ReactNode> = {
@@ -512,21 +571,41 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     if (networkVisible) setNetworkGroupVisited(true);
   }, [networkVisible]);
 
+  // 搜索自动展开只补齐尚未派发的摘要，不因摘要返回后命中列表重算而反复刷新。
+  const searchStorage = searchActive && !covered && visibleGroupSet.has("storage");
+  const searchLan = isMobile && searchActive && lanVisible;
+  const searchLines = deferLineRead && searchActive && sourcesVisible;
+  useEffect(() => {
+    if (searchStorage && isMobile) {
+      void readCache("initial");
+      void readCookies("initial");
+    }
+    if (searchLan) void refreshPeers("initial");
+    if (searchLines) void readLine("initial");
+  }, [searchStorage, searchLan, searchLines, readCache, readCookies, refreshPeers, readLine]);
+  useEffect(() => {
+    if (searchStorage) void refreshPlaybackLogStatus();
+  }, [searchStorage]);
+
+  const readGroup = (group: SettingGroup) => {
+    if (group === "storage") {
+      void readCache("open");
+      void readCookies("open");
+      if (playbackLog.ready) void refreshPlaybackLogStatus();
+      else void initPlaybackLog();
+    }
+    if (group === "lan") void refreshPeers("open");
+    if (group === "sources" && capabilities.lines && !lineLoaded) void readLine("open");
+  };
+
   const selectGroup = (group: SettingGroup) => {
     setActiveGroup(group);
-    if (group === "storage") {
-      void readCache();
-      void readCookies();
-      void initPlaybackLog().then(() => refreshPlaybackLogStatus());
-    }
-    if (group === "lan") refreshPeers();
-    if (group === "sources" && capabilities.lines && !lineLoaded) readLine();
+    readGroup(group);
     if (masterDetail) {
       scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
       return;
     }
     setOpenGroups((previous) => (previous.has(group) ? previous : new Set(previous).add(group)));
-    railJumpUntil.current = Date.now() + 650;
     requestAnimationFrame(() => {
       const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
       const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -552,49 +631,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         scrolledRef.current = nextScrolled;
         setScrolled(nextScrolled);
       }
-      if (masterDetailRef.current || !showRail || !visibleGroups.length || Date.now() < railJumpUntil.current) return;
-      const scrollerTop = scroller.getBoundingClientRect().top;
-      const viewportH = scroller.clientHeight;
-      const maxScroll = Math.max(0, scroller.scrollHeight - viewportH);
-      if (scroller.scrollTop <= 4) {
-        const first = visibleGroups[0];
-        setActiveGroup((previous) => (previous === first ? previous : first));
-        return;
-      }
-      const bandBottom = Math.min(440, Math.max(180, viewportH * 0.55));
-      const entries: { group: SettingGroup; top: number; bottom: number }[] = [];
-      for (const group of visibleGroups) {
-        const el = contentRef.current?.querySelector<HTMLElement>(`#settings-${group}`);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        entries.push({ group, top: rect.top - scrollerTop, bottom: rect.bottom - scrollerTop });
-      }
-      if (!entries.length) return;
-      let current: SettingGroup = entries[0].group;
-      let bestOverlap = -1;
-      for (const entry of entries) {
-        const overlap = Math.max(0, Math.min(entry.bottom, bandBottom) - Math.max(entry.top, 0));
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap;
-          current = entry.group;
-        }
-      }
-      if (bestOverlap <= 0) {
-        for (const entry of entries) {
-          if (entry.top <= bandBottom) current = entry.group;
-        }
-      }
-      if (maxScroll > 16 && scroller.scrollTop >= maxScroll - 6) {
-        const visibleOpen = entries.filter((entry) => openGroups.has(entry.group) && entry.bottom > 0 && entry.top < viewportH);
-        current = visibleOpen.length > 0 ? visibleOpen[visibleOpen.length - 1].group : entries[entries.length - 1].group;
-      }
-      setActiveGroup((previous) => (previous === current ? previous : current));
     });
   };
 
-  const section = (group: SettingGroup, summary: ReactNode, renderBody: () => ReactNode) => {
+  const section = (group: SettingGroup, summary: ReactNode, renderBody: () => ReactNode, clustered = false) => {
     if (searchActive && !visibleGroupSet.has(group)) return null;
-    const isOpen = isGroupVisible(group);
+    const directAction = !wideDesktop && !searchActive && (group === "lan" || (group === "sources" && !capabilities.lines));
+    const isOpen = directAction ? false : isGroupVisible(group);
     return (
       <SettingsSection
         key={group}
@@ -605,18 +648,21 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         open={isOpen}
         pane={masterDetail}
         active={masterDetail ? activeGroup === group : isOpen}
-        eagerMount={group === "storage"}
+        clustered={clustered}
+        directAction={directAction}
+        eagerMount={!isMobile && group === "storage"}
         onToggle={() => {
-          const opening = !isOpen;
-          if (opening) {
-            if (group === "storage") {
-              void readCache();
-              void readCookies();
-              void initPlaybackLog().then(() => refreshPlaybackLogStatus());
+          if (directAction) {
+            if (group === "lan") {
+              readGroup(group);
+              setLanOpen(true);
+            } else if (group === "sources") {
+              setSourceOpen(true);
             }
-            if (group === "lan") refreshPeers();
-            if (group === "sources" && capabilities.lines && !lineLoaded) readLine();
+            return;
           }
+          const opening = !isOpen;
+          if (opening) readGroup(group);
           if (searchActive) {
             setSearchCollapsed((previous) => {
               const next = new Set(previous);
@@ -638,68 +684,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
     );
   };
 
-  const columnClass = wideDesktop ? "ios-settings-column is-wide-rail" : "ios-settings-column";
-
-  return (
-    <div ref={pageRef} className="ios-page ios-settings-page absolute inset-0 bg-bg flex flex-col">
-      {showBack ? (
-        <div data-settings-header className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
-          <div className={`ios-subpage-bar ${columnClass}`}>
-            <Button onClick={() => onBack?.()} aria-label={tr("common.back")} className="ios-nav-btn"><IBack size={20} /></Button>
-            <h1 className="text-[17px] font-bold text-on">{tr("nav.settings")}</h1>
-          </div>
-        </div>
-      ) : (
-        <div data-settings-header className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
-          <div className={columnClass}>
-            <h1 className="ios-page-title text-on">{tr("nav.settings")}</h1>
-          </div>
-        </div>
-      )}
-      <div ref={scrollRef} data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={handleScroll}>
-        <div ref={contentRef} className={`${columnClass} ios-settings-content`}>
-          <div className="ios-settings-search">
-            <LocalSearchInput
-              ref={searchInputRef}
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder={tr("settings.searchSettingsPending")}
-              ariaLabel={tr("settings.searchSettings")}
-              clearLabel={tr("common.clearSearch")}
-              data-settings-search=""
-            />
-          </div>
-          <div className={`ios-settings-layout ${masterDetail ? "is-master-detail" : ""}`}>
-            {showRail && (
-              <nav aria-label={tr("settings.settingsSections")} data-settings-rail="" className="ios-settings-rail">
-                {visibleGroups.map((group) => (
-                  <Button
-                    key={group}
-                    id={`settings-title-${group}`}
-                    type="button"
-                    data-settings-rail-item={group}
-                    aria-current={activeGroup === group ? "location" : undefined}
-                    aria-controls={`settings-panel-${group}`}
-                    onClick={() => selectGroup(group)}
-                    className="ios-settings-rail-item"
-                  >
-                    <span className="shrink-0 flex items-center" aria-hidden="true">{groupIcons[group]}</span>
-                    <span className="ios-settings-rail-label">{tr(SETTING_GROUP_TITLES[group])}</span>
-                    {group === "about" && appUpdate?.has_update && <span aria-hidden="true" className="ios-settings-rail-dot" />}
-                  </Button>
-                ))}
-              </nav>
-            )}
-            <div className="ios-settings-sections">
-              {searchActive && visibleGroups.length === 0 ? (
-                <Empty
-                  icon={<ISearch size={24} />}
-                  title={tr("settings.noMatchingSettingsFound")}
-                  action={tr("common.clearSearch")}
-                  onAction={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}
-                />
-              ) : <>
-          {section("general", generalSummary, () => <>
+  const renderGroup = (group: SettingGroup, clustered: boolean): ReactNode => {
+    switch (group) {
+      case "general":
+        return section("general", generalSummary, () => <>
             <div className="ios-appearance-row items-center">
               <span className="ios-setting-icon">{themePreference === "system" ? <IRefresh size={16} /> : theme === "dark" ? <IMoon size={16} /> : <ISun size={16} />}</span>
               <div className="flex-1">
@@ -717,73 +705,37 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 ))}
               </SegmentedControl>
             </div>
-            {androidUiStyleSupported && (
-              <div className="ios-appearance-row items-center">
-                <span className="ios-setting-icon"><ILayers size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.uiStyle")}</div>
-                </div>
-                <SegmentedControl
-                  className="ios-appearance-picker"
-                  aria-label={tr("settings.uiStyle")}
-                  activeIndex={(["md3", "classic"] as const).indexOf(androidUiStyle)}
-                >
-                  {([
-                    ["md3", tr("settings.uiStyleMd3")],
-                    ["classic", tr("settings.uiStyleClassic")],
-                  ] as const).map(([value, label]) => (
-                    <Button
-                      key={value}
-                      type="button"
-                      aria-pressed={androidUiStyle === value}
-                      onClick={() => setAndroidUiStyle(value)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </SegmentedControl>
-              </div>
-            )}
-            {dynamicColorSupported && <div className="ios-settings-row">
-              <span className="ios-setting-icon"><IPalette size={16} /></span>
+            <div className="ios-appearance-row items-center">
+              <span className="ios-setting-icon"><IBold size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("settings.dynamicColor")}</div>
-                <div className="text-[12px] text-mut">{tr("settings.dynamicColorDesc")}</div>
+                <div className="text-[14px] text-on">{tr("settings.boldText")}</div>
+                {boldText.preference === "system" && boldText.systemBold !== null && (
+                  <div className="text-[12px] text-mut">
+                    {tr("settings.systemCurrently", boldText.resolved ? tr("settings.boldTextOn") : tr("settings.boldTextOff"))}
+                  </div>
+                )}
               </div>
-              <Toggle desktop on={dynamicColor} onChange={setDynamicColor} label={tr("settings.dynamicColor")} />
-            </div>}
-            {dynamicColorSupported && dynamicColor && <>
-              <div className="ios-settings-row">
-                <span className="ios-setting-icon"><ISwatchBook size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.dynamicColorStyle")}</div>
-                </div>
-                <SourceSelect
-                  inline
-                  mode="menu"
-                  align="end"
-                  label={tr("settings.dynamicColorStyle")}
-                  value={dynamicColorStyle}
-                  groups={DYNAMIC_COLOR_STYLE_GROUPS}
-                  onChange={(next) => setDynamicColorStyle(next as DynamicColorStyle)}
-                />
-              </div>
-              <div className="ios-settings-row">
-                <span className="ios-setting-icon"><IDesignSpec size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("settings.dynamicColorSpec")}</div>
-                </div>
-                <SourceSelect
-                  inline
-                  mode="menu"
-                  align="end"
-                  label={tr("settings.dynamicColorSpec")}
-                  value={dynamicColorSpec}
-                  groups={DYNAMIC_COLOR_SPEC_GROUPS}
-                  onChange={(next) => setDynamicColorSpec(next as DynamicColorSpec)}
-                />
-              </div>
-            </>}
+              <SegmentedControl
+                className="ios-appearance-picker"
+                aria-label={tr("settings.boldText")}
+                activeIndex={BOLD_TEXT_PREFERENCES.indexOf(boldText.preference)}
+              >
+                {([
+                  ["system", tr("settings.auto")],
+                  ["on", tr("settings.boldTextOn")],
+                  ["off", tr("settings.boldTextOff")],
+                ] as const).map(([value, label]) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    aria-pressed={boldText.preference === value}
+                    onClick={() => boldText.setPreference(value)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </SegmentedControl>
+            </div>
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -820,13 +772,33 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               />
             </div>
             <div className="ios-settings-subhead">
-              <IGlobe size={14} aria-hidden="true" />
+              <span className="ios-setting-icon" aria-hidden="true"><IGlobe size={16} /></span>
               <span>{tr("settings.language.title")}</span>
             </div>
             <LanguageSettings open={isGroupVisible("general")} />
-          </>)}
-
-          {section("playback", playbackSummary, () => <>
+          </>, clustered);
+      case "playback":
+        return section("playback", <PlaybackSummaryLine baseSummary={playbackSummary} />, () => <>
+            <div className="ios-settings-subhead">
+              <span className="ios-setting-icon" aria-hidden="true"><IClock size={16} /></span>
+              <span>{tr("settings.subhead.playbackCore")}</span>
+            </div>
+            <div className="ios-settings-row ios-select-row">
+              <span className="ios-setting-icon"><IClock size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("settings.fixedPlaybackSpeed")}</div>
+                <div className="text-[12px] text-mut">{tr("settings.fixedPlaybackSpeedDesc")}</div>
+              </div>
+              <SourceSelect
+                inline
+                align="end"
+                className="ios-select-control"
+                label={tr("settings.fixedPlaybackSpeed")}
+                value={String(playbackRate)}
+                groups={FIXED_PLAYBACK_RATE_GROUPS}
+                onChange={(next) => setPlaybackRate(Number(next))}
+              />
+            </div>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVolMute size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -843,6 +815,8 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={preferHevc} onChange={setPreferHevc} label={tr("feed.preferHd")} />
             </div>
+            <AutoplaySetting />
+            <EngineChoice />
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeadphones size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -867,6 +841,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={autoPip} onChange={setAutoPip} label={tr("settings.autoPip")} />
             </div>}
+            <SleepTimerSetting />
+            {(hasPictureEnhance || hasAmbientGlow || hasBalanceVolume) && (
+              <div className="ios-settings-subhead">
+                <span className="ios-setting-icon" aria-hidden="true"><ISpark size={16} /></span>
+                <span>{tr("settings.subhead.playbackMedia")}</span>
+              </div>
+            )}
             {isPictureEnhanceSupported() && <PictureEnhanceSetting />}
             {isAmbientGlowSupported() && <div className="ios-settings-row">
               <span className="ios-setting-icon"><ISun size={16} /></span>
@@ -884,6 +865,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("settings.balanceVolume")} />
             </div>}
+            <div className="ios-settings-subhead">
+              <span className="ios-setting-icon" aria-hidden="true"><IFilter size={16} /></span>
+              <span>{tr("settings.subhead.playbackAssist")}</span>
+            </div>
             <SkipIntroOutroSetting />
             <DanmakuSettings />
             <div className="ios-settings-row">
@@ -893,6 +878,10 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <div className="text-[12px] text-mut">{tr("settings.filterHlsAdsDesc")}</div>
               </div>
               <Toggle desktop on={hlsAdFilter} onChange={setHlsAdFilter} label={tr("settings.filterHlsAds")} />
+            </div>
+            <div className="ios-settings-subhead">
+              <span className="ios-setting-icon" aria-hidden="true"><ISettings size={16} /></span>
+              <span>{tr("settings.subhead.playbackControls")}</span>
             </div>
             {isMobile && (
               <div className="ios-settings-row">
@@ -904,18 +893,12 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
             )}
             <IdleControlsSetting />
-            {isMobile && <>
-              <div className="ios-settings-subhead">
-                <ISettings size={14} aria-hidden="true" />
-                <span>{tr("settings.group.controls")}</span>
-              </div>
-              <PlaybackControlSettings />
-            </>}
-          </>)}
-
-          {section("content", contentSummary, () => <ContentPreferencesSettings />)}
-
-          {section("sources", sourceSummary, () => (wideDesktop ? (
+            {isMobile && <PlaybackControlSettings />}
+          </>, clustered);
+      case "content":
+        return section("content", contentSummary, () => <ContentPreferencesSettings />, clustered);
+      case "sources":
+        return section("sources", sourceSummary, () => (wideDesktop ? (
             (sourcesGroupVisited || sourcesVisible) ? (
               <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
                 <SourceManager
@@ -960,9 +943,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <Toggle desktop label={tr("settings.autoLineSelection")} on={autoLineOn} onChange={handleToggleAutoLine} />
               </div>
             )}
-          </>))}
-
-          {section("lan", lanSummary, () => (wideDesktop ? (
+          </>), clustered);
+      case "lan":
+        return section("lan", lanSummary, () => (wideDesktop ? (
             (lanGroupVisited || lanVisible) ? (
               <Suspense fallback={<div className="flex justify-center py-8"><Loader className="w-6 h-6" /></div>}>
                 <LanInterconnect
@@ -982,9 +965,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          )))}
-
-          {section("network", networkSummary, () => <>
+          )), clustered);
+      case "network":
+        return section("network", networkSummary, () => <>
             {(networkGroupVisited || networkVisible) && (
               <Suspense fallback={null}>
                 <ProxySettings />
@@ -1011,9 +994,13 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 label={tr("settings.strictSecurityMode")}
               />
             </div>
-          </>)}
-
-          {section("storage", storageSummary, () => <>
+          </>, clustered);
+      case "storage":
+        return section("storage", storageSummary, () => <>
+            <div className="ios-settings-subhead">
+              <span className="ios-setting-icon" aria-hidden="true"><IBroom size={16} /></span>
+              <span>{tr("settings.subhead.storageCache")}</span>
+            </div>
             <div className="ios-settings-row bg-s2/60 cursor-default" data-readonly="true">
               <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-(--r-sm) bg-s3 text-mut" aria-hidden="true">
                 <IHeart size={16} />
@@ -1111,7 +1098,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               <IChevR size={15} className="text-mut" />
             </Button>
             <div className="ios-settings-subhead">
-              <IFileText size={14} aria-hidden="true" />
+              <span className="ios-setting-icon" aria-hidden="true"><IFileText size={16} /></span>
               <span>{tr("settings.group.diagnostics")}</span>
             </div>
             {/* 打不开时先点这里：把 DNS / 代理 / HTTP 结果复制给维护者 */}
@@ -1239,8 +1226,9 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
             {playbackLog.path && <SettingsDisclosure title={tr("settings.logStorageLocation")} icon={<IFileText size={16} />}>
               {playbackLog.path}
             </SettingsDisclosure>}
-          </>)}
-          {section("about", aboutSummary, () => <>
+          </>, clustered);
+      case "about":
+        return section("about", aboutSummary, () => <>
             <AppUpdateSettings available={appUpdate} />
             <Button onClick={() => setAbout(true)} className="ios-settings-row text-left pressable">
               <span className="ios-setting-icon"><IInfo size={16} /></span>
@@ -1258,8 +1246,96 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          </>)}
-              </>}
+          </>, clustered);
+    }
+  };
+
+  const mobileClustered = !masterDetail && !searchActive;
+  const columnClass = wideDesktop ? "ios-settings-column is-wide-rail" : "ios-settings-column";
+
+  return (
+    <div ref={pageRef} className={`ios-page ios-settings-page ${showBack ? "has-glass-header" : ""} absolute inset-0 bg-bg flex flex-col`}>
+      {showBack ? (
+        <div data-settings-header className="ios-subpage-header shrink-0" style={{ paddingTop: isMobile ? "var(--sat, 0px)" : 0 }}>
+          <div className={`ios-subpage-bar ${columnClass}`}>
+            <Button onClick={() => onBack?.()} aria-label={tr("common.back")} className="ios-nav-btn"><IBack size={20} /></Button>
+            <h1 className="text-[17px] font-bold text-on">{tr("nav.settings")}</h1>
+          </div>
+        </div>
+      ) : (
+        <div data-settings-header className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
+          <div className={columnClass}>
+            <h1 className="ios-page-title text-on">{tr("nav.settings")}</h1>
+          </div>
+        </div>
+      )}
+      <div ref={scrollRef} data-settings-scroll className="ios-page-body ios-settings-body flex-1 min-h-0 scroll-y" onScroll={handleScroll}>
+        <div ref={contentRef} className={`${columnClass} ios-settings-content`}>
+          <div className="ios-settings-search">
+            <LocalSearchInput
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={changeSearch}
+              placeholder={tr("settings.searchSettingsPending")}
+              ariaLabel={tr("settings.searchSettings")}
+              clearLabel={tr("common.clearSearch")}
+              data-settings-search=""
+            />
+          </div>
+          <div className={`ios-settings-layout ${masterDetail ? "is-master-detail" : ""}`}>
+            {showRail && (
+              <nav aria-label={tr("settings.settingsSections")} data-settings-rail="" className="ios-settings-rail">
+                {SETTING_CLUSTERS.map((cluster) => {
+                  const groupsInCluster = cluster.groups.filter((g) => visibleGroupSet.has(g));
+                  if (!groupsInCluster.length) return null;
+                  return (
+                    <div key={cluster.id} className="ios-settings-rail-cluster" data-settings-rail-cluster={cluster.id}>
+                      <div className="ios-settings-rail-cluster-label" aria-hidden="true">{tr(cluster.label)}</div>
+                      {groupsInCluster.map((group) => (
+                        <Button
+                          key={group}
+                          id={`settings-title-${group}`}
+                          type="button"
+                          data-settings-rail-item={group}
+                          aria-current={activeGroup === group ? "location" : undefined}
+                          aria-controls={`settings-panel-${group}`}
+                          onClick={() => selectGroup(group)}
+                          className="ios-settings-rail-item"
+                        >
+                          <span className="shrink-0 flex items-center" aria-hidden="true">{groupIcons[group]}</span>
+                          <span className="ios-settings-rail-label">{tr(SETTING_GROUP_TITLES[group])}</span>
+                          {group === "about" && appUpdate?.has_update && <span aria-hidden="true" className="ios-settings-rail-dot" />}
+                        </Button>
+                      ))}
+                    </div>
+                  );
+                })}
+              </nav>
+            )}
+            <div className="ios-settings-sections">
+              {searchActive && visibleGroups.length === 0 ? (
+                <Empty
+                  icon={<ISearch size={24} />}
+                  title={tr("settings.noMatchingSettingsFound")}
+                  action={tr("common.clearSearch")}
+                  onAction={() => { changeSearch(""); searchInputRef.current?.focus(); }}
+                />
+              ) : mobileClustered ? (
+                SETTING_CLUSTERS.map((cluster) => {
+                  const items = cluster.groups
+                    .map((group) => renderGroup(group, true))
+                    .filter(Boolean);
+                  if (!items.length) return null;
+                  return (
+                    <div key={cluster.id} className="ios-settings-cluster" data-settings-cluster={cluster.id}>
+                      <div className="ios-section-label ios-settings-cluster-label">{tr(cluster.label)}</div>
+                      <div className="ios-settings-cluster-card">{items}</div>
+                    </div>
+                  );
+                })
+              ) : (
+                SETTING_CLUSTERS.flatMap((cluster) => cluster.groups.map((group) => renderGroup(group, false)))
+              )}
             </div>
           </div>
 
@@ -1272,7 +1348,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
         active={!covered && !about && !agreementOpen && !clearOpen && !clearLogOpen && !cookieManagerOpen && !lineOpen && !sourceOpen && !lanOpen && diagReport === null}
       />
 
-      {cookieManagerOpen && (
+      {cookieManagerMounted && (
         <Suspense fallback={null}>
           <SiteCookieManagerModal
             open={cookieManagerOpen}
@@ -1301,7 +1377,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
           />
         </Suspense>
       )}
-      {!wideDesktop && lanOpen && (
+      {!wideDesktop && lanMounted && (
         <Suspense fallback={null}>
           <LanInterconnect
             open={lanOpen}

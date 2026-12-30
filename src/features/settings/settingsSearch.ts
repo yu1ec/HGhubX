@@ -25,14 +25,27 @@ export const SETTING_GROUPS: readonly SettingGroup[] = [
   "about",
 ];
 
+export type SettingClusterId = "basics" | "sourcesNetwork" | "dataDiagnostics" | "app";
+
+export type SettingCluster = {
+  readonly id: SettingClusterId;
+  readonly label: MessageKey;
+  readonly groups: readonly SettingGroup[];
+};
+
+export const SETTING_CLUSTERS: readonly SettingCluster[] = [
+  { id: "basics", label: N_("settings.cluster.basics"), groups: ["general", "playback", "content"] },
+  { id: "sourcesNetwork", label: N_("settings.cluster.sourcesNetwork"), groups: ["sources", "lan", "network"] },
+  { id: "dataDiagnostics", label: N_("settings.cluster.dataDiagnostics"), groups: ["storage"] },
+  { id: "app", label: N_("settings.cluster.app"), groups: ["about"] },
+];
+
 export type SettingsSearchEnv = {
   isMobile: boolean;
   hasLines: boolean;
   hasPictureEnhance: boolean;
   hasAmbientGlow: boolean;
   hasBalanceVolume: boolean;
-  hasUiStyle: boolean;
-  hasDynamicColor: boolean;
   hasAutoPip: boolean;
 };
 
@@ -50,26 +63,40 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
       N_("settings.auto"),
       N_("settings.light"),
       N_("settings.dark"),
+      N_("settings.boldText"),
+      N_("settings.boldTextOn"),
+      N_("settings.boldTextOff"),
       N_("settings.startupPage"),
       N_("settings.language.title"),
       N_("i18n.interfaceLanguage"),
       N_("settings.languagePack"),
     ],
+    raw: ["bold", "粗体", "加粗", "字重"],
   },
   playback: {
     localized: [
       N_("settings.group.playback"),
+      N_("settings.fixedPlaybackSpeed"),
+      N_("feed.playbackSpeed"),
+      N_("common.speed"),
       N_("settings.muteOnStartup"),
       N_("common.mute"),
       N_("feed.preferHd"),
       N_("settings.backgroundPlay"),
       N_("settings.skipIntro"),
       N_("settings.skipOutro"),
+      N_("sleepTimer.title"),
+      N_("sleepTimer.afterEpisode"),
       N_("settings.autoHideIdlePlaybackControls"),
       N_("settings.fadeTransparency"),
       N_("danmaku.title"),
+      N_("settings.filterHlsAds"),
+      N_("settings.subhead.playbackCore"),
+      N_("settings.subhead.playbackMedia"),
+      N_("settings.subhead.playbackAssist"),
+      N_("settings.subhead.playbackControls"),
     ],
-    raw: ["HEVC", "danmaku", "danmu", "弹幕", "彈幕"],
+    raw: ["HEVC", "danmaku", "danmu", "弹幕", "彈幕", "定时退出", "睡眠定时", "定时关闭", "sleep timer", "timer"],
   },
   content: {
     localized: [
@@ -116,6 +143,7 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
   storage: {
     localized: [
       N_("settings.group.storage"),
+      N_("settings.subhead.storageCache"),
       N_("settings.localLibrary"),
       N_("download.maxConcurrent"),
       N_("download.mergeDir"),
@@ -159,38 +187,6 @@ function groupHaystack(group: SettingGroup, env: SettingsSearchEnv, summary?: st
   if (group === "general") {
     if (env.isMobile) {
       parts.push(tr(N_("settings.hapticFeedback")));
-    }
-    if (env.hasUiStyle) {
-      parts.push(
-        tr(N_("settings.uiStyle")),
-        tr(N_("settings.uiStyleMd3")),
-        tr(N_("settings.uiStyleClassic")),
-        "Material 3",
-        "Material Design 3",
-        "MD3",
-        "iOS",
-      );
-    }
-    if (env.hasDynamicColor) {
-      parts.push(
-        tr(N_("settings.dynamicColor")),
-        tr(N_("settings.dynamicColorDesc")),
-        tr(N_("settings.dynamicColorStyle")),
-        tr(N_("settings.dynamicColorSpec")),
-        "Material You",
-        "MD3",
-        "TonalSpot",
-        "Neutral",
-        "Vibrant",
-        "Expressive",
-        "Rainbow",
-        "FruitSalad",
-        "Monochrome",
-        "Fidelity",
-        "Content",
-        "SPEC_2021",
-        "SPEC_2025",
-      );
     }
     parts.push(...getKnownLocaleLabels());
   }

@@ -119,10 +119,10 @@ async fn media_recovers_from_failed_system_dns() {
         &["127.0.0.1:9".parse().unwrap()],
         CLIENT_TTL,
     );
-    let (_, bytes) = fetch_bytes(&raw).await.expect("备用 DNS 应恢复真实媒体下载");
+    let (_, _, bytes) = fetch_bytes(&raw).await.expect("备用 DNS 应恢复真实媒体下载");
     assert!(!bytes.is_empty());
     assert!(MEDIA_DNS_ROUTES.lock().unwrap().prefers_public(host, Instant::now()));
-    let (_, again) = fetch_bytes(&raw).await.expect("后续请求应复用恢复的路径");
+    let (_, _, again) = fetch_bytes(&raw).await.expect("后续请求应复用恢复的路径");
     if bytes.starts_with(b"#EXTM3U") {
         assert!(again.starts_with(b"#EXTM3U"));
     } else {

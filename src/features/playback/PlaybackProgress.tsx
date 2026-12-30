@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type HTMLAttributes } from "react";
+import { memo, useLayoutEffect, useRef, useSyncExternalStore, type HTMLAttributes } from "react";
 import { fmtTime } from "../../shared/api/api";
 import type { PlaybackClock } from "./playbackClock";
 
@@ -8,7 +8,6 @@ type PreviewStore = {
 };
 
 const noopSubscribe = () => () => {};
-const nullSnapshot = () => null;
 const subscribeDocVisible = (listener: () => void) => {
   if (typeof document === "undefined") return () => {};
   document.addEventListener("visibilitychange", listener);
@@ -25,8 +24,12 @@ function stripTransformTransition(transition?: string): string | undefined {
   return kept.length ? kept.join(", ") : undefined;
 }
 
-/** Only these small subscribers repaint on timeupdate or scrub, not the entire Feed. */
-export function PlaybackProgress({ clock, duration, preview = null, previewStore, position = false, active = true, ...props }: HTMLAttributes<HTMLDivElement> & {
+function clampProgress(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+}
+
+/** Imperative GPU transform subscriber: zero React re-renders during 4 Hz playback ticks or 60 Hz scrubs. */
+export const PlaybackProgress = memo(function PlaybackProgress({ clock, duration, preview = null, previewStore, position = false, active = true, ...props }: HTMLAttributes<HTMLDivElement> & {
   clock: PlaybackClock;
   duration: number;
   preview?: number | null;
@@ -36,20 +39,40 @@ export function PlaybackProgress({ clock, duration, preview = null, previewStore
 }) {
   const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
   const live = active && docVisible;
-  const time = useSyncExternalStore(live ? clock.subscribe : noopSubscribe, clock.getSnapshot, clock.getSnapshot);
-  const livePreview = useSyncExternalStore(
-    previewStore ? previewStore.subscribe : noopSubscribe,
-    previewStore ? previewStore.getSnapshot : nullSnapshot,
-    nullSnapshot,
-  );
-  const activePreview = livePreview ?? preview;
-  const value = Math.max(0, Math.min(1, activePreview ?? (duration > 0 ? time / duration : 0)));
+  const elRef = useRef<HTMLDivElement>(null);
+
+  const computeValue = () => {
+    const livePreview = previewStore ? previewStore.getSnapshot() : null;
+    const activePreview = livePreview ?? preview;
+    return clampProgress(activePreview ?? (duration > 0 ? clock.getSnapshot() / duration : 0));
+  };
+  const initialValue = computeValue();
+
+  useLayoutEffect(() => {
+    const apply = () => {
+      const el = elRef.current;
+      if (!el) return;
+      const value = computeValue();
+      el.style.transform = position
+        ? `translate3d(${value * 100}%, 0, 0)`
+        : `scaleX(${value})`;
+    };
+    apply();
+    const unsubClock = live ? clock.subscribe(apply) : undefined;
+    const unsubPreview = previewStore ? previewStore.subscribe(apply) : undefined;
+    return () => {
+      unsubClock?.();
+      unsubPreview?.();
+    };
+  }, [clock, duration, preview, previewStore, position, live]);
+
   if (position) {
     // Translate a 100%-width track wrapper so % is relative to the track, not the knob width.
     return (
       <div
+        ref={elRef}
         className="absolute inset-0 pointer-events-none"
-        style={{ transform: `translate3d(${value * 100}%, 0, 0)` }}
+        style={{ transform: `translate3d(${initialValue * 100}%, 0, 0)` }}
       >
         <div {...props} style={{ ...props.style, left: 0 }} />
       </div>
@@ -58,19 +81,20 @@ export function PlaybackProgress({ clock, duration, preview = null, previewStore
   const cleanTransition = stripTransformTransition(props.style?.transition);
   return (
     <div
+      ref={elRef}
       {...props}
       style={{
         ...props.style,
         transition: cleanTransition,
         width: "100%",
         transformOrigin: "left center",
-        transform: `scaleX(${value})`,
+        transform: `scaleX(${initialValue})`,
       }}
     />
   );
-}
+});
 
-export function PlaybackTime({ clock, duration, padMinutes = false, active = true, ...props }: HTMLAttributes<HTMLSpanElement> & {
+export const PlaybackTime = memo(function PlaybackTime({ clock, duration, padMinutes = false, active = true, ...props }: HTMLAttributes<HTMLSpanElement> & {
   clock: PlaybackClock;
   /** When provided, renders "current / total" in one label. */
   duration?: number;
@@ -92,4 +116,4 @@ export function PlaybackTime({ clock, duration, padMinutes = false, active = tru
     return `${minutes}:${seconds}`;
   };
   return <span {...props}>{format(time)}{duration !== undefined && <> / {format(duration)}</>}</span>;
-}
+});

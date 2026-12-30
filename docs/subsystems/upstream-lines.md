@@ -47,36 +47,35 @@
 
 ## 主运行时路径
 
-1. 启动时 `bind_base(app_data_dir)` 读取 `line.json`。当前格式为 v3（`{v:3, base, custom, source_id?, sources?: { [source_id]: { base, custom } }}`，按 `source_id` 独立保存每个视频源选定的线路与自定义镜像，最多保留 64 项，同时保留顶层字段向下兼容 v2 与旧版 `{base}`）；
+1. 启动时 `bind_base(app_data_dir)` 读取 `line.json` 并将其解析结果缓存在 `BASE_FILE`（`LineFileState { path, doc }`）中，后续写盘由 `apply_base()` 原子重命名成功后同步刷新内存缓存。当前格式为 v3（`{v:3, base, custom, source_id?, sources?: { [source_id]: { base, custom } }}`，按 `source_id` 独立保存每个视频源选定的线路与自定义镜像，最多保留 64 项，同时保留顶层字段向下兼容 v2 与旧版 `{base}`）；
    `persisted_line()` / `persisted_line_for_source()` 只接受纯 HTTPS origin，旧 `{base}` 格式恢复地址但不恢复自定义线路的登录
-   授权。`source::bind` 冷启动与运行时切源均调用 `sync_base_for_source(...)`，优先从 `sources[active_source_id]` 恢复当前激活源各自保存的线路（校验归属与 `capabilities.lines`，过滤不匹配或无切线能力的残留地址，找不到则回退当前源默认 origin 且绝不覆写其他源记录），并由 `refresh_media_scope()`
+   授权。`source::bind` 冷启动与运行时切源均调用 `sync_base_for_source(...)` 直接在内存 `O(1)` 读取 `sources[active_source_id]`（零磁盘 I/O，优先恢复当前激活源各自保存的线路并校验归属与 `capabilities.lines`，过滤不匹配或无切线能力的残留地址，找不到则回退当前源默认 origin 且绝不覆写其他源记录），并由 `refresh_media_scope()`
    让媒体缓存看到新的线路代次。
 2. 固定线路列表 `fixed()` 动态读取当前激活视频源的 `manifest.network.origins`；没有导入源或
    `origins` 为空（例如纯离线源）时返回空列表，`auto_pick()` 直接返回 `reason="no-source"`。
    `line_state` 返回 `base`、`default`、`custom` 和 `fixed`；`line_mirrors` 调用 `lines::mirrors()`，
    委托激活源在 QuickJS 沙箱内执行 `discoverMirrors`（受 `manifest.network.publishOrigins` /
-   `origins` 白名单、12 秒执行超时与 2 MB 响应上限约束）。
+   `origins` 白名单、12 秒执行超时与 2 MB 响应上限约束）；返回 `SRC_UNSUPPORTED:*` 时按 `(source_id, version, code_sha256)` 记入有界 `UNSUPPORTED_MIRRORS`（上限 64），避免无镜像发现能力的源反复拉起无效沙箱探测。
 3. `lines::mirrors()` 对激活源返回的候选逐一经 `normalize_base()` 校验为纯 HTTPS origin
    （最多 `MIRROR_MAX = 20` 个）；非空时调用 `remember_published()` 写入进程内
    `TRUSTED_MIRRORS`（上限 256），Rust 不再内置任何 HTML/JS 发布页解析器。
 4. 手动选择固定或镜像线路走 `line_set`；自定义线路走 `line_custom_set`。二者都先经过
    `normalize_base()`（HTTPS、无路径/查询/片段、拒绝内网），非自定义线路还必须属于 `is_fixed()`
-   或 `is_trusted_mirror()`。成功后写入 `line.json`（临时文件 + rename），刷新 HTTP 客户端；
+   或 `is_trusted_mirror()`。成功后写入 `line.json`（临时文件 + rename 并更新 `BASE_FILE.doc`），刷新 HTTP 客户端；
    地址变化时 `line_set` 仅对当前激活源 `source_id` 调用 `rebase_or_clear()`（两端都是当前源的固定/可信镜像则保留该源会话，否则仅清该源槽位）；
    `line_custom_set` 对当前激活源调用 `state.session.clear_source()` 永远清空该源会话——自定义站点不参与可信 rebase，
    即使旧 origin 可信也不能把 token 带过去，且二者均不影响其他视频源的会话槽。
 5. 自动选线由 `autoLine.ts` 驱动（仅当当前激活源 `capabilities.lines` 为 `true` 且已配置可用线路时启用；`AcceptedApp.tsx`、`TvProvider.tsx` 与 `hg:source-changed` 快照监听器同步维护 `setAutoLineSupported()`，切到 `capabilities.lines === false` 的源时立即停掉定时器并跳过 `line_auto`/`line_health`，切回支持切线的源时再恢复选线）：
    启动、上线、页面重新可见、`api_*` 连续两次网络失败或手动开启都会触发体检；其中页面重新可见触发的体检经
-   300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线。`line_health`
+   300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线；切源触发的 `hg:source-changed` 选线经 250ms 尾随合并（若前一次旧源选线仍在收尾则等其落定后再探当前源），避免快速连切产生多轮重叠探线并与新源首屏抢占并发。`line_health`
    只探当前线路；连续两次失败才 `line_auto`，每 15 秒最多主动选一次，定时体检按 60/120/300 秒退避。
 6. `auto_pick()` 先以 3 秒超时探测主线路 `origins[0]`（优先调用激活源 `probeLine`，未实现时回退
-   `home({ page: 1, size: 1 })`）；主线路健康则中止通过 `JoinSet` 托管的并发 `mirrors()` 任务并直接返回。否则从
-   `discoverMirrors` 返回且加入 `TRUSTED_MIRRORS` 的候选中最多取 10 个，经 `Semaphore(5)`、`JoinSet` 与 RAII `CancelGuard`（共享 `Arc<AtomicBool>` + `Semaphore::close()`）并发探测（6 秒超时）；首个健康镜像出现后等待 300ms 宽限期即触发 `cancel_guard.cancel()` 并 `set.abort_all()`，立即终止尚未获取信号量的排队探测任务。手动批量测速 `probe()` 同样采用 `Semaphore(6)` 滑动窗口、`JoinSet` 与 `CancelGuard` 按原输入顺序收集最多 `MIRROR_MAX` 项结果，消除固定 6 条一批的慢节点拖尾。
+   `home({ page: 1, size: 1 })`）；并发投机的 `mirrors()` 任务仅在未命中 `UNSUPPORTED_MIRRORS` 时启动并延迟 450ms（主线路提前失败时经 `Notify` 立即唤醒），主线路在 450ms 内健康返回时直接中止并跳过无效的发布页请求与 QuickJS 调用。主线路失败时通过 `auto_fallback_candidates()` 合并当前源声明的备用固定线路 `origins[1..]`（跳过已失败主线路去重，即使 `discoverMirrors` 未实现或失败仍探测）与 `discoverMirrors` 返回且加入 `TRUSTED_MIRRORS` 的候选：优先置顶当前已选线路（固定备用线或可信镜像），其余在去重后交替入队并上限 10 个，避免大量旧固定线路饿死动态发布页镜像；随后经 `Semaphore(5)`、`JoinSet` 与 RAII `CancelGuard`（共享 `Arc<AtomicBool>` + `Semaphore::close()`）并发探测（6 秒超时）；首个健康候选出现后等待 300ms 宽限期即触发 `cancel_guard.cancel()` 并 `set.abort_all()`，立即终止尚未获取信号量的排队探测任务。手动批量测速 `probe()` 同样采用 `Semaphore(6)` 滑动窗口、`JoinSet` 与 `CancelGuard` 按原输入顺序收集最多 `MIRROR_MAX` 项结果，消除固定 6 条一批的慢节点拖尾。
    判据是 `healthy_video_data()`：返回 `{ ok: true }`，或解包后的 `items`（每项含正整数 `id` 与非空 `title`）
    及 `pagination`（`page > 0`、`size > 0`、`pages`、`total`）都有效；HTTP 200 空壳或 HTML 落地页都不算健康。
 7. `pick_from_hits()` 选择 `ok=true` 且耗时最短的候选；没有候选时返回
    `reason="all-down"`、`base=""`（无有效源时返回 `reason="no-source"`）。前端收到 `all-down`
-   只提示一次并保持当前线路。`line_auto` 在真正落盘前重新检查 `LINE_SELECTION` 代次，用户手动操作会让旧探测作废。
+   只提示一次并保持当前线路。`line_auto` 与 `line_try_main` 在获取 `LINE_WRITE_LOCK` 真正落盘前同时复核 `LINE_SELECTION` 代次与 `crate::source::active_source_id() == source_id`，用户手动操作或切源均会让旧探测作废。
 8. 当前是备选镜像时，健康检查会调用 `line_try_main()`：仅探测 `active_default_origin()`，通了就切回，
    代价是一个请求；仅对当前激活源 `source_id` 执行 `rebase_or_clear()`，两端可信时保留该源会话，旧 origin 不可信（如自定义线路）则仅清空该源槽位，绝不影响其他源。切回后
    `hg:line-changed` 让列表和详情按新 `lineEpoch` 重新读取。`line_auto` 落盘切换时同样仅对当前激活源执行
@@ -121,7 +120,7 @@
 - 标准版「自定义镜像」保留网址键盘；地址格式不合法时在输入框下显示提示，不弹出系统校验提示，也不调用 `line_custom_set`。
 - 全部线路不可用时不得返回一个“可切换”的地址；`all-down` 必须保留当前线路，避免把可用会话
   切到无效或未验证地址。
-- 单源检测只传入该安装包声明的默认地址和允许的 origin，不继承当前线路、运行期镜像或登录 token。
+- 单源检测只传入该安装包声明的固定 origin（跳过通配符并按声明顺序去重）和允许的 origin，不继承当前线路、运行期镜像或登录 token：单固定线路/离线源执行单次检测；多固定线路源优先探测第一条线路，首条正常则零额外请求直接返回，首条不可达或返回无效/空列表时在同一 12 秒总时限内（单次 3～6 秒动态平分剩余预算）顺序回退至后续固定线路，遇 `SRC_CANCELLED`、`SRC_UNSUPPORTED:*`、脚本加载失败或 `SyntaxError`/`ReferenceError` 等非域名类错误立即中止。
   `source_test` 沿用各源已有的列表方法；须返回条目数组，且对非 `search` 列表方法（`home`/`posts`/`hotTags`/`rank`）须至少包含 1 条条目（返回空数组时以 `error.sourceEmptyItemsList` 判为未通过，仅 `search` 允许有效空数组）。
   沙箱执行与检测内的宿主请求共用 12 秒时限。网络错误标作「本次未连通」，其他异常标作「本次检测未通过」，
   卡片与 TV 端「测试」提示同时展示经 `classifyApiError()` 归一化后的简明原因（`useSourceChecks` 同步持久化可跨语言重译的 `reasonCode` 与兼容旧版的 `reason`）；`short_probe_error()` 优先于 `timeout`/`dns`/`响应体超出上限` 判定「重定向目标不在」为「跨域跳转」及重定向超限/缺头为「不可达」（三条片源流探测 `allowed_origins = None` 允许 CDN 重定向，不触发跨域跳转）；二者都不代表永久失效或所有线路不可用。

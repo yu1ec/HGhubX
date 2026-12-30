@@ -3,6 +3,7 @@ package com.hghubx.tv
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +29,8 @@ class MainActivity : TauriActivity() {
   private var deepLinkDeliveredGen = 0L
   private var deepLinkDeliveredWebView: WebView? = null
   private var mainWebView: WebView? = null
+  private var lastPushedBoldTextValue = ""
+  private var lastPushedBoldTextWebView: WebView? = null
   private var webViewTimersPaused = false
   private lateinit var browserFetchClient: BrowserFetchClient
 
@@ -224,6 +227,9 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
+    fun getFontWeightAdjustment(): Int = currentFontWeightAdjustment()
+
+    @JavascriptInterface
     fun takeDeepLink(): String? {
       if (isFinishing || isDestroyed) return null
       return synchronized(deepLinkLock) {
@@ -237,6 +243,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    com.hghubx.media.NativePlayerBridge.bind(this, webView)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       try {
         webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -248,7 +255,39 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(TvApkInstaller(), "HGhubXTvInstaller")
     webView.addJavascriptInterface(TvCacheBridge(webView), "__HG_CACHE__")
     webView.addJavascriptInterface(TvAppBridge(), "__HG_ANDROID__")
+    lastPushedBoldTextValue = ""
+    lastPushedBoldTextWebView = null
+    pushSystemBoldText(webView, force = true)
     deliverDeepLink()
+  }
+
+  private fun currentFontWeightAdjustment(config: Configuration = resources.configuration): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return -1
+    val adj = config.fontWeightAdjustment
+    return if (adj == Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) 0 else adj.coerceIn(0, 500)
+  }
+
+  private fun pushSystemBoldText(
+    wv: WebView?,
+    config: Configuration = resources.configuration,
+    force: Boolean = false,
+  ) {
+    if (wv == null) return
+    val adj = currentFontWeightAdjustment(config)
+    val valueJs = if (adj < 0) "null" else if (adj > 0) "true" else "false"
+    if (!force && wv === lastPushedBoldTextWebView && valueJs == lastPushedBoldTextValue) return
+    lastPushedBoldTextWebView = wv
+    lastPushedBoldTextValue = valueJs
+    val script = "(function(){window.__HG_SYSTEM_BOLD_TEXT__=" + valueJs +
+      ";window.dispatchEvent(new CustomEvent('hg:system-bold-text',{detail:" + valueJs + "}));})();"
+    try {
+      wv.evaluateJavascript(script, null)
+    } catch (_: Throwable) {}
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    pushSystemBoldText(mainWebView, newConfig)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -271,6 +310,7 @@ class MainActivity : TauriActivity() {
       webViewTimersPaused = false
       try { mainWebView?.resumeTimers() } catch (_: Throwable) {}
     }
+    pushSystemBoldText(mainWebView)
     if (pendingUpdateInstall) {
       pendingUpdateInstall = false
       if (canRequestInstall()) {
@@ -311,6 +351,8 @@ class MainActivity : TauriActivity() {
       browserFetchClient.destroy()
     }
     mainWebView = null
+    lastPushedBoldTextValue = ""
+    lastPushedBoldTextWebView = null
     super.onDestroy()
   }
 

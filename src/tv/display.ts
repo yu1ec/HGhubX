@@ -31,6 +31,17 @@ const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const snapshot = () => current;
 
+// 有些盒子不报告内存或核心数；缺失的提示本身不代表低配。
+function needsLiteDisplay() {
+  if (typeof navigator === "undefined") return false;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const cores = navigator.hardwareConcurrency;
+  return (memory != null && memory > 0 && memory <= 2) || (cores > 0 && cores <= 2)
+    || (typeof HTMLImageElement !== "undefined" && !("loading" in HTMLImageElement.prototype));
+}
+
+export const tvLite = isTv && needsLiteDisplay();
+
 function apply() {
   const style = document.documentElement.style;
   style.setProperty("--tv-inset-x", `${current.horizontal}vw`);
@@ -42,6 +53,7 @@ function apply() {
 export function installTvDisplay() {
   if (!isTv) return;
   document.documentElement.dataset.appEdition = "tv";
+  if (tvLite) document.documentElement.dataset.tvLite = "true";
   document.title = "HGhubX TV";
   apply();
   window.addEventListener("storage", event => {

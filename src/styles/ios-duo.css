@@ -164,6 +164,10 @@ html.theme-light :is(.plat-android, .plat-harmony, .plat-linux) .ios-mobile-nav:
 }
 
 :is(.plat-android, .plat-harmony, .plat-ios, .plat-linux) .ios-mobile-nav[data-over-video="true"] .ios-duo-search-orb.ios-button,
+[data-tab-transitioning="true"] ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
+.ios-layer-reveal ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
+html.theme-light [data-tab-transitioning="true"] ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
+html.theme-light .ios-layer-reveal ~ .ios-mobile-nav .ios-duo-search-orb.ios-button,
 html.theme-transitioning .ios-mobile-nav .ios-duo-search-orb.ios-button {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -338,14 +342,6 @@ html.theme-transitioning .duo-dock-panel {
   background: var(--ios-glass-solid, var(--p-bg));
 }
 
-html.theme-dynamic .duo-dock-panel {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--p-bg);
-  border-left-color: var(--p-outline-variant, var(--ios-edge));
-  box-shadow: var(--md3-elev-2, -6px 0 20px rgb(0 0 0 / .22));
-}
-
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .duo-dock-panel {
     -webkit-backdrop-filter: none;
@@ -403,37 +399,37 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
 /* —— 4. 坐姿半折（Seated / Laptop Flex Mode）：上半屏纯视频 + 下半屏深色播控台 —— */
 .duo-seated-deck {
   color-scheme: dark;
-  --p-canvas: #121212;
-  --p-bg: #191919;
-  --p-s1: #242424;
-  --p-s2: #2d2d2d;
-  --p-s3: #373737;
-  --p-s4: #505050;
-  --p-on: #f4f1eb;
-  --p-mut: #c2bdb5;
-  --p-dim: #a59f97;
-  --p-primary: #f4f1eb;
-  --p-on-primary: #191919;
-  --p-accent: #ff8577;
+  --p-canvas: #07080b;
+  --p-bg: #0c0e12;
+  --p-s1: #14171f;
+  --p-s2: #1b1f29;
+  --p-s3: #242936;
+  --p-s4: #353c4d;
+  --p-on: #f4f6fa;
+  --p-mut: #a9b2c3;
+  --p-dim: #8a94a8;
+  --p-primary: #f4f6fa;
+  --p-on-primary: #0c0e12;
+  --p-accent: #ff6e66;
   --p-cyan: #5cc8ff;
-  --p-pc: #45302c;
-  --p-on-pc: #ffe1da;
-  --p-sec: #302a28;
-  --p-on-sec: #ffe1da;
-  --p-like: #ff8b79;
-  --p-star: #e8c078;
-  --p-success: #8bd3a0;
-  --p-danger: #ff928b;
-  --p-on-danger: #3b100d;
-  --p-hover: rgb(255 255 255 / .07);
-  --p-tint: rgb(240 109 95 / .16);
-  --ios-edge: rgb(255 255 255 / .14);
-  --ios-highlight: rgb(255 255 255 / .14);
-  --ios-glass: #242424;
-  --ios-glass-solid: var(--p-bg);
-  --ios-selected: #f4f1eb;
-  --glass-bg: rgb(36 35 33 / .76);
-  --glass-bg-strong: rgb(38 37 35 / .92);
+  --p-pc: #2b1a1d;
+  --p-on-pc: #ffd8d4;
+  --p-sec: #1b202c;
+  --p-on-sec: #dce5f5;
+  --p-like: #ff7a70;
+  --p-star: #f2c86e;
+  --p-success: #7fd49c;
+  --p-danger: #ff8680;
+  --p-on-danger: #360d0b;
+  --p-hover: rgb(232 240 255 / .065);
+  --p-tint: rgb(242 95 88 / .16);
+  --ios-edge: rgb(224 234 252 / .10);
+  --ios-highlight: rgb(240 246 255 / .10);
+  --ios-glass: #14171f;
+  --ios-glass-solid: #11141b;
+  --ios-selected: #f4f6fa;
+  --glass-bg: rgb(18 21 28 / .84);
+  --glass-bg-strong: rgb(18 21 28 / .94);
   --glass-card-bg: var(--p-s1);
   --glass-edge: rgb(255 255 255 / .22);
   --glass-shine: linear-gradient(135deg, rgb(255 255 255 / .22), transparent 42%);
@@ -454,65 +450,15 @@ html[data-ios-duo-bar-edge="right"] .duo-dock-inner {
   gap: 8px;
 }
 
-html.theme-dynamic .duo-seated-deck {
-  --p-canvas: var(--dyn-video-canvas, #121212);
-  --p-bg: var(--dyn-video-bg, #191919);
-  --p-s1: var(--dyn-video-s1, #242424);
-  --p-s2: var(--dyn-video-s2, #2d2d2d);
-  --p-s3: var(--dyn-video-s3, #373737);
-  --p-s4: var(--dyn-video-s4, #505050);
-  --p-on: var(--dyn-video-on, #f4f1eb);
-  --p-mut: var(--dyn-video-mut, #c2bdb5);
-  --p-dim: var(--dyn-video-dim, #a59f97);
-  --p-primary: var(--dyn-video-accent, #f4f1eb);
-  --p-on-primary: var(--dyn-video-on-accent, #191919);
-  --p-accent: var(--dyn-video-accent, #ff8577);
-  --p-pc: var(--dyn-video-pc, #45302c);
-  --p-on-pc: var(--dyn-video-on-pc, #ffe1da);
-  --p-sec: var(--dyn-video-sec, #302a28);
-  --p-on-sec: var(--dyn-video-on-sec, #ffe1da);
-  --p-tertiary: var(--dyn-video-tertiary, #d8c8ff);
-  --p-on-tertiary: var(--dyn-video-on-tertiary, #1c1628);
-  --p-tc: var(--dyn-video-tc, var(--dyn-video-sec, #302a28));
-  --p-on-tc: var(--dyn-video-on-tc, var(--dyn-video-on-sec, #f4f1eb));
-  --p-outline: var(--dyn-video-outline, var(--dyn-video-edge, rgb(255 255 255 / .28)));
-  --p-outline-variant: var(--dyn-video-edge, rgb(255 255 255 / .14));
-  --p-danger: var(--dyn-video-danger, #ffb4ab);
-  --p-on-danger: var(--dyn-video-on-danger, #690005);
-  --p-danger-c: var(--dyn-video-danger-c, #93000a);
-  --p-on-danger-c: var(--dyn-video-on-danger-c, #ffdad6);
-  --p-inv-surface: var(--dyn-video-on, #f4f1eb);
-  --p-inv-on-surface: var(--dyn-video-bg, #191919);
-  --p-hover: var(--dyn-video-hover, rgb(255 255 255 / .07));
-  --p-tint: var(--dyn-video-tint, rgb(240 109 95 / .16));
-  --md3-state-hover: var(--dyn-video-hover, rgb(255 255 255 / .08));
-  --md3-state-pressed: var(--dyn-video-tint, rgb(255 255 255 / .12));
-  --ios-edge: var(--dyn-video-edge, rgb(255 255 255 / .14));
-  --ios-glass: var(--dyn-video-s1, #242424);
-  --ios-glass-solid: var(--dyn-video-bg, #191919);
-  --ios-selected: var(--dyn-video-accent, #f4f1eb);
-  --glass-bg: var(--dyn-video-nav-bg, rgb(36 35 33 / .76));
-  --glass-bg-strong: var(--dyn-video-nav-bg-solid, rgb(38 37 35 / .92));
-  --control-shadow: none;
-  --surface-shadow: none;
-  background: var(--dyn-video-canvas, #0b0d12);
-  color: var(--dyn-video-on, #f8fafc);
-  border-top-color: var(--dyn-video-edge, rgb(255 255 255 / .12));
-}
-
 html.theme-light .duo-seated-deck .article-body {
   color: rgba(240, 242, 246, .88);
 }
 html.theme-light .duo-seated-deck .article-body blockquote {
   background: rgba(255, 255, 255, .06);
 }
-html.theme-light:not(.theme-dynamic) .duo-seated-deck .spinner {
+html.theme-light .duo-seated-deck .spinner {
   border-color: rgba(255, 255, 255, .22);
   border-top-color: #fff;
-}
-html.theme-dynamic .duo-seated-deck .spinner {
-  border-color: var(--dyn-video-edge, rgba(255, 255, 255, .22));
-  border-top-color: var(--dyn-video-accent, #fff);
 }
 
 .duo-seated-transport {
@@ -550,7 +496,7 @@ html.theme-dynamic .duo-seated-deck .spinner {
   border: 1px solid rgb(255 255 255 / .16);
   color: #fff;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -567,18 +513,6 @@ html.theme-dynamic .duo-seated-deck .spinner {
   background: #fff;
   color: #0b0d12;
   border-color: #fff;
-}
-
-html.theme-dynamic .duo-seated-btn.ios-button {
-  background: var(--dyn-video-s2, #2d2d2d);
-  border-color: var(--dyn-video-edge, rgb(255 255 255 / .16));
-  color: var(--dyn-video-on, #f4f1eb);
-}
-
-html.theme-dynamic .duo-seated-btn.ios-button.is-active {
-  background: var(--dyn-video-pc, #45302c);
-  color: var(--dyn-video-on-pc, #ffe1da);
-  border-color: transparent;
 }
 
 /* 坐姿半折时上半屏保持纯净观影画面，隐藏冗余底部浮层 */

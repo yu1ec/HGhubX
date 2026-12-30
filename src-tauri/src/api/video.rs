@@ -12,9 +12,11 @@ pub async fn api_video(state: State<'_, Api>, id: i64) -> Result<Value, String> 
 
 #[tauri::command]
 pub async fn api_play(state: State<'_, Api>, id: i64, ep: u32, interactive: Option<bool>) -> Result<Value, String> {
-    let mut info = crate::source::commands::invoke_active_with_interaction(
-        "playback", json!({ "id": id, "ep": ep }), state.optional_token(), None, interactive.unwrap_or(false),
-    ).await?;
+    let mut info = crate::media_session::playback(&state.session, async {
+        crate::source::commands::invoke_active_with_interaction(
+            "playback", json!({ "id": id, "ep": ep }), state.optional_token(), None, interactive.unwrap_or(false),
+        ).await
+    }).await?;
     normalize_play_info(&mut info);
     crate::media_referer::register_play_info_media(&mut info);
     Ok(info)

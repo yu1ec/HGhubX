@@ -469,6 +469,22 @@ export const api = {
 
   /* 视频源插件（QuickJS 沙箱 + 剪贴板口令 / JSON / 链接导入） */
   sourceState: () => call<SourceStateSnapshot>("source_state"),
+  sourceIconsCached: (sourceIds: string[]): Promise<Record<string, string>> => {
+    if (!sourceIds.length || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return Promise.resolve({});
+    }
+    return (invoke("source_icons_cached", { sourceIds }) as Promise<Record<string, string>>)
+      .then((res) => (res && typeof res === "object" ? res : {}))
+      .catch(() => ({}));
+  },
+  sourceIconGet: (sourceId: string, force = false): Promise<string | null> => {
+    if (!sourceId || typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return Promise.resolve(null);
+    }
+    return (invoke("source_icon_get", { sourceId, force }) as Promise<string | null>)
+      .then((res) => (typeof res === "string" && res.startsWith("data:image/") ? res : null))
+      .catch(() => null);
+  },
   sourceImport: (input: string, activate = false) =>
     call<InstalledSourceSummary>("source_import", { input, activate }),
   sourceResolveImport: (input: string, activate = false) =>

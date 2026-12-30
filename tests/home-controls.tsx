@@ -130,6 +130,7 @@ function Probe() {
     />}
     <Sheet open={panel === "more"} label="播放设置" z="playback-settings-overlay" onClose={() => setPanel(null)}>
       <PlaybackSettingsPanel
+        fs={fsPreview}
         rate={rate} onRate={setRate} preferHevc={preferHevc} onPreferHevc={setPreferHevc}
         videoFit={portraitFit} onVideoFit={setPortraitFit}
         muted={muted} onToggleMuted={() => setMuted(value => !value)}

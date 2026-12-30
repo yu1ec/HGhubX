@@ -209,22 +209,39 @@ impl SessionStore {
         self.bind_with_migration(dir, &[], None);
     }
 
+    #[allow(dead_code)]
     pub fn bind_with_migration(
         &self,
         dir: PathBuf,
         installed_sources: &[(String, Vec<String>)],
         persisted_line: Option<(String, Option<String>)>,
     ) {
+        self.bind_with_lazy_migration(dir, || (installed_sources.to_vec(), persisted_line));
+    }
+
+    /// Loads `session.json` and only invokes `load_migration_inputs` when a legacy v1 file
+    /// actually needs source-origin / line-binding migration, avoiding full registry snapshot
+    /// clones and redundant `line.json` reads on modern v2 or fresh boots.
+    pub fn bind_with_lazy_migration<F>(&self, dir: PathBuf, load_migration_inputs: F)
+    where
+        F: FnOnce() -> (Vec<(String, Vec<String>)>, Option<(String, Option<String>)>),
+    {
         let mut path = dir;
         path.push("session.json");
+        let parsed = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+        let needs_v1_migration = parsed
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|obj| obj.get("version").is_none());
+        let migration_inputs = needs_v1_migration.then(load_migration_inputs);
+
         let mut state = lock(&self.state);
         state.file = Some(path.clone());
         state.sessions.clear();
         state.legacy = None;
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        let Some(value) = parsed else {
             return;
         };
         let Some(obj) = value.as_object() else {
@@ -272,8 +289,9 @@ impl SessionStore {
         v1.source_id.clear();
         v1.revision = 0;
 
+        let (installed_sources, persisted_line) = migration_inputs.unwrap_or_default();
         let mut fixed_matches: Vec<&str> = Vec::new();
-        for (sid, origins) in installed_sources {
+        for (sid, origins) in &installed_sources {
             let sid = sid.trim();
             if !sid.is_empty()
                 && origins_contain(origins, &legacy_origin)

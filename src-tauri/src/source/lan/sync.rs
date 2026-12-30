@@ -4,13 +4,12 @@
 use super::super::manifest::{
     decode_package_input, is_safe_id, semver_gt, validate_package, MAX_PACKAGE_JSON_BYTES,
 };
-use super::super::runtime::invoke_source;
+use super::super::runtime::invoke_source_init;
 use super::super::store::{
     code_sha256_hex, CatalogSourceRecord, InstalledSourceSummary, SourceStore,
 };
 use super::super::verify::verify_package;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -20,6 +19,11 @@ pub(crate) const MAX_PINNED_TAGS: usize = 24;
 pub(crate) const MAX_TAG_CHARS: usize = 64;
 const MAX_LIBRARY_SOURCES: usize = 64;
 const MAX_ORG_SOURCES: usize = 128;
+pub(crate) const MAX_DANMAKU_SERVERS: usize = 32;
+pub(crate) const MAX_DANMAKU_URL_CHARS: usize = 512;
+pub(crate) const MAX_DANMAKU_TOKEN_CHARS: usize = 256;
+pub(crate) const MAX_PROXY_URL_CHARS: usize = 512;
+const MAX_SKIP_SECS: u32 = 600;
 
 /* ───────────────────── Shared legacy + v2 sync records ───────────────────── */
 
@@ -244,6 +248,8 @@ pub struct LanSourceOrgEntry {
     pub alias: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -259,6 +265,87 @@ pub struct LanPlaybackPrefsPayload {
     pub auto_line: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_by_source: Option<HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_intro_secs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_outro_secs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hls_ad_filter: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autoplay_next: Option<bool>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanDanmakuServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    pub allow_local_http: bool,
+    pub enabled: bool,
+}
+
+impl std::fmt::Debug for LanDanmakuServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let host = url::Url::parse(&self.url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "[redacted]".into());
+        f.debug_struct("LanDanmakuServer")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("host", &host)
+            .field("has_token", &self.token.as_ref().is_some_and(|t| !t.is_empty()))
+            .field("allow_local_http", &self.allow_local_http)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanDanmakuConfigPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_match_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_load_sources: Option<HashMap<String, bool>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<LanDanmakuServer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_duplicates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_top: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_bottom: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_scroll: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_color: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked_keywords: Vec<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LanNetworkProxyPayload {
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl std::fmt::Debug for LanNetworkProxyPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanNetworkProxyPayload")
+            .field("mode", &self.mode)
+            .field("has_url", &self.url.as_ref().is_some_and(|u| !u.is_empty()))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -272,6 +359,44 @@ pub struct LanSyncPayload {
     pub source_org: Option<HashMap<String, LanSourceOrgEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playback_prefs: Option<LanPlaybackPrefsPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danmaku_config: Option<LanDanmakuConfigPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_proxy: Option<LanNetworkProxyPayload>,
+}
+
+impl LanSyncPayload {
+    // Empty means a requested category with no local pins; None means not selected.
+    pub(super) fn restrict_source_org(&mut self, requested: bool, full: bool) {
+        if !requested {
+            self.source_org = None;
+            return;
+        }
+        if full {
+            return;
+        }
+        if let Some(entries) = &mut self.source_org {
+            entries.retain(|_, entry| {
+                if entry.pinned != Some(true) {
+                    return false;
+                }
+                *entry = LanSourceOrgEntry {
+                    pinned: Some(true),
+                    ..Default::default()
+                };
+                true
+            });
+        }
+    }
+
+    pub(super) fn restrict_opt_in_fields(&mut self, want_danmaku: bool, want_proxy: bool) {
+        if !want_danmaku {
+            self.danmaku_config = None;
+        }
+        if !want_proxy {
+            self.network_proxy = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -498,7 +623,7 @@ pub(crate) fn sanitize_legacy_sync_data(data: TvSyncData, store: &SourceStore) -
         paused: p.paused,
         hide_untagged: p.hide_untagged,
     });
-    let active_id = store.snapshot().active_source_id;
+    let active_id = store.active_source_id();
     let line_base = data
         .line_base
         .as_deref()
@@ -561,7 +686,7 @@ pub(crate) fn resolve_authorized_cookie_origins_for_lan(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    if apply_global_side_effects && store.snapshot().active_source_id.as_deref() == Some(source_id) {
+    if apply_global_side_effects && store.active_source_id().as_deref() == Some(source_id) {
         let current = crate::net::base();
         if !current.is_empty() {
             if let Ok(parsed) = crate::network_policy::parse_target(&current) {
@@ -632,6 +757,61 @@ pub(crate) fn is_valid_line_for_source(store: &SourceStore, source_id: &str, raw
     })
 }
 
+pub(crate) fn sanitize_danmaku_server(
+    raw: &LanDanmakuServer,
+    fallback_idx: usize,
+) -> Result<LanDanmakuServer, String> {
+    let url_str = raw.url.trim();
+    if url_str.is_empty()
+        || url_str.chars().count() > MAX_DANMAKU_URL_CHARS
+        || url_str.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(crate::i18n_err::key("error.danmakuInvalidServerUrl"));
+    }
+    let parsed = url::Url::parse(url_str)
+        .map_err(|_| crate::i18n_err::key("error.danmakuInvalidServerUrl"))?;
+    let scheme = parsed.scheme();
+    if scheme != "https" && !(raw.allow_local_http && scheme == "http") {
+        return Err(if scheme == "http" {
+            "SEC_POLICY_HTTPS_ONLY".into()
+        } else {
+            crate::i18n_err::key("error.danmakuInvalidServerUrl")
+        });
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| crate::i18n_err::key("error.danmakuInvalidServerUrl"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(crate::i18n_err::key("error.danmakuInvalidServerUrl"));
+    }
+    let token = match raw.token.as_deref().map(|t| t.trim().trim_matches('/')) {
+        Some(tok) if !tok.is_empty() => {
+            if tok.chars().count() > MAX_DANMAKU_TOKEN_CHARS
+                || tok
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '/'))
+            {
+                return Err(crate::i18n_err::key("error.danmakuInvalidToken"));
+            }
+            Some(tok.to_string())
+        }
+        _ => None,
+    };
+    let id = clean_short_text(&raw.id, 64)
+        .filter(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .unwrap_or_else(|| format!("dm_lan_{fallback_idx}"));
+    let name = clean_short_text(&raw.name, 48).unwrap_or_else(|| host.chars().take(48).collect());
+    Ok(LanDanmakuServer {
+        id,
+        name,
+        url: url_str.to_string(),
+        token,
+        allow_local_http: raw.allow_local_http,
+        enabled: raw.enabled,
+    })
+}
+
 pub(crate) fn sanitize_lan_sync_payload(
     payload: LanSyncPayload,
     store: &SourceStore,
@@ -674,12 +854,22 @@ pub(crate) fn sanitize_lan_sync_payload(
             if !is_safe_id(&sid) {
                 continue;
             }
+            let mut seen = HashSet::new();
+            let groups: Vec<_> = entry
+                .group
+                .into_iter()
+                .chain(entry.groups)
+                .filter_map(|name| clean_short_text(&name, 32))
+                .filter(|name| seen.insert(name.to_lowercase()))
+                .take(MAX_SYNC_ITEMS)
+                .collect();
             out.insert(
                 sid,
                 LanSourceOrgEntry {
                     alias: entry.alias.as_deref().and_then(|s| clean_short_text(s, 40)),
-                    group: entry.group.as_deref().and_then(|s| clean_short_text(s, 40)),
-                    note: entry.note.as_deref().and_then(|s| clean_short_text(s, 200)),
+                    group: groups.first().cloned(),
+                    groups: if groups.len() > 1 { groups } else { Vec::new() },
+                    note: entry.note.as_deref().and_then(|s| clean_short_text(s, 240)),
                     pinned: entry.pinned,
                 },
             );
@@ -703,6 +893,77 @@ pub(crate) fn sanitize_lan_sync_payload(
             prefer_hevc: p.prefer_hevc,
             auto_line: p.auto_line,
             line_by_source,
+            skip_intro_secs: p.skip_intro_secs.map(|s| s.min(MAX_SKIP_SECS)),
+            skip_outro_secs: p.skip_outro_secs.map(|s| s.min(MAX_SKIP_SECS)),
+            hls_ad_filter: p.hls_ad_filter,
+            autoplay_next: p.autoplay_next,
+        }
+    });
+
+    let danmaku_config = payload.danmaku_config.map(|cfg| {
+        let mut seen_urls = HashSet::new();
+        let mut servers = Vec::new();
+        for (idx, srv) in cfg.servers.iter().take(MAX_DANMAKU_SERVERS * 2).enumerate() {
+            let Ok(clean) = sanitize_danmaku_server(srv, idx + 1) else {
+                continue;
+            };
+            let key = clean.url.trim_end_matches('/').to_ascii_lowercase();
+            if seen_urls.insert(key) {
+                servers.push(clean);
+                if servers.len() >= MAX_DANMAKU_SERVERS {
+                    break;
+                }
+            }
+        }
+        let auto_match_mode = cfg
+            .auto_match_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| *m == "selected" || *m == "all")
+            .map(str::to_string);
+        let auto_load_sources = cfg.auto_load_sources.map(|map| {
+            let mut out = HashMap::new();
+            for (sid, enabled) in map.into_iter().take(MAX_ORG_SOURCES) {
+                let clean = sid.trim().to_string();
+                if is_safe_id(&clean) {
+                    out.insert(clean, enabled);
+                }
+            }
+            out
+        });
+        LanDanmakuConfigPayload {
+            updated_at: cfg.updated_at,
+            enabled: cfg.enabled,
+            auto_match_mode,
+            auto_load_sources,
+            servers,
+            merge_duplicates: cfg.merge_duplicates,
+            block_top: cfg.block_top,
+            block_bottom: cfg.block_bottom,
+            block_scroll: cfg.block_scroll,
+            block_color: cfg.block_color,
+            blocked_keywords: sanitize_tags(cfg.blocked_keywords, MAX_BLOCKED_TAGS),
+        }
+    });
+
+    let network_proxy = payload.network_proxy.and_then(|proxy| {
+        let mode = crate::proxy::Mode::parse(&proxy.mode).ok()?;
+        match mode {
+            crate::proxy::Mode::Custom => {
+                let raw_url = proxy.url.as_deref()?.trim();
+                if raw_url.is_empty() || raw_url.chars().count() > MAX_PROXY_URL_CHARS {
+                    return None;
+                }
+                let normalized = crate::proxy::normalize_proxy(raw_url).ok()?;
+                Some(LanNetworkProxyPayload {
+                    mode: mode.as_str().into(),
+                    url: Some(normalized),
+                })
+            }
+            crate::proxy::Mode::System | crate::proxy::Mode::Off => Some(LanNetworkProxyPayload {
+                mode: mode.as_str().into(),
+                url: None,
+            }),
         }
     });
 
@@ -711,6 +972,8 @@ pub(crate) fn sanitize_lan_sync_payload(
         content_prefs,
         source_org,
         playback_prefs,
+        danmaku_config,
+        network_proxy,
     }
 }
 
@@ -804,11 +1067,11 @@ pub(crate) async fn import_source_package_local(
     }
 
     let sig_info = verify_package(&pkg, store.allow_untrusted())?;
-    invoke_source(store.clone(), Arc::clone(&pkg), "init", json!({}), Some(6)).await?;
-    let prev_active = store.snapshot().active_source_id;
+    invoke_source_init(store.clone(), Arc::clone(&pkg), true).await?;
+    let prev_active = store.active_source_id();
     let summary = store.install(pkg, sig_info, activate_if_none)?;
     if apply_runtime_side_effects {
-        crate::source::browser_fetch::clear_for_source(None, &summary.id);
+        crate::source::browser_fetch::clear_if_touched(None, &summary.id);
     }
     if apply_runtime_side_effects && (prev_active.is_none() && summary.active || prev_active.as_deref() == Some(summary.id.as_str())) {
         crate::source::runtime::cancel_active_source_calls();

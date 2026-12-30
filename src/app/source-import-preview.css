@@ -1,12 +1,12 @@
 /* ==========================================================================
    HGhubX Deep-Link Source Import Preview Card
    Aligns with UpdateDialog editorial hero card + SourceManager badge grammar.
-   Backed exclusively by HGhubX theme tokens (dark, light, and MD3 dynamic).
+   Backed exclusively by HGhubX theme tokens (dark and light).
    ========================================================================== */
 
 :root {
-  --imp-ok: var(--p-ok, var(--p-success));
-  --imp-ok-text: var(--p-ok, var(--p-success));
+  --imp-ok: var(--p-success);
+  --imp-ok-text: var(--p-success);
   --imp-ok-soft: rgb(139 211 160 / .14);
   --imp-ok-edge: rgb(139 211 160 / .32);
   --imp-warn-text: var(--p-star);
@@ -25,12 +25,6 @@ html.theme-light {
   --imp-warn-edge: rgb(146 90 12 / .26);
   --imp-danger-soft: rgb(168 44 38 / .06);
   --imp-danger-edge: rgb(168 44 38 / .30);
-}
-
-html.theme-dynamic,
-html.theme-dynamic.theme-light {
-  --imp-danger-soft: var(--p-danger-c, rgb(255 146 139 / .12));
-  --imp-danger-edge: transparent;
 }
 
 @keyframes hg-imp-pulse {
@@ -121,7 +115,7 @@ html.theme-dynamic.theme-light {
   background: var(--p-primary);
   color: var(--p-on-primary);
   font-size: 19px;
-  font-weight: 750;
+  font-weight: var(--hg-fw-750, 750);
   letter-spacing: -.02em;
   line-height: 1;
   box-shadow: 0 4px 12px rgb(0 0 0 / .22);
@@ -158,7 +152,7 @@ html.theme-dynamic.theme-light {
 
 .hg-imp-hero-name {
   font-size: 16px;
-  font-weight: 750;
+  font-weight: var(--hg-fw-750, 750);
   line-height: 1.28;
   letter-spacing: -.015em;
   color: var(--p-on-pc);
@@ -177,7 +171,7 @@ html.theme-dynamic.theme-light {
   background: var(--p-primary);
   color: var(--p-on-primary);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   letter-spacing: -.01em;
   line-height: 1.35;
   white-space: nowrap;
@@ -189,7 +183,7 @@ html.theme-dynamic.theme-light {
   flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   line-height: 1.35;
   color: var(--p-on-pc);
   opacity: .92;
@@ -207,7 +201,7 @@ html.theme-dynamic.theme-light {
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   line-height: 1.4;
   white-space: nowrap;
 }
@@ -261,7 +255,7 @@ html.theme-dynamic.theme-light {
   background: color-mix(in srgb, var(--p-on-pc) 12%, transparent);
   color: var(--p-on-pc);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.35;
 }
 
@@ -273,19 +267,19 @@ html.theme-dynamic.theme-light {
 
 .hg-imp-hero-size {
   font-size: 11px;
-  font-weight: 550;
+  font-weight: var(--hg-fw-550, 550);
   color: var(--p-on-pc);
   opacity: .88;
   white-space: nowrap;
 }
 
-html.theme-light:not(.theme-dynamic) .hg-imp-hero-sub,
-html.theme-light:not(.theme-dynamic) .hg-imp-hero-size {
+html.theme-light .hg-imp-hero-sub,
+html.theme-light .hg-imp-hero-size {
   color: #7a2922;
   opacity: 1;
 }
 
-html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
+html.theme-light .hg-imp-hero.is-error .hg-imp-hero-name {
   color: #9c2520;
 }
 
@@ -356,7 +350,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   background: var(--p-s2);
   border: 1px solid var(--ios-edge);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.25;
   color: var(--p-on);
 }
@@ -369,7 +363,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
 
 .hg-imp-meta-chip.is-muted {
   color: var(--p-mut);
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
 }
 
 .hg-imp-meta-chip.is-accent {
@@ -381,7 +375,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
 .hg-imp-fp {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   opacity: .84;
 }
 
@@ -395,7 +389,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
 
 .hg-imp-eyebrow {
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   color: var(--p-mut);
   padding-inline: 2px;
 }
@@ -414,7 +408,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   background: var(--p-s2);
   border: 1px solid var(--ios-edge);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: var(--hg-fw-550, 550);
   line-height: 1.25;
   color: var(--p-on);
 }
@@ -422,7 +416,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
 .hg-imp-chip.is-domain {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--p-mut);
   max-width: 100%;
   overflow: hidden;
@@ -439,7 +433,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   border: 1px solid var(--ios-edge);
   color: var(--p-primary);
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   line-height: 1.25;
   cursor: pointer;
 }
@@ -478,7 +472,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   background: transparent;
   color: var(--p-primary);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   cursor: pointer;
 }
 
@@ -517,7 +511,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   background: var(--p-s3);
   color: var(--p-on);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   cursor: pointer;
 }
 
@@ -573,7 +567,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
 
 .hg-imp-bundle-count {
   font-size: 12px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   color: var(--p-mut);
 }
 
@@ -594,7 +588,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   background: var(--p-s2);
   color: var(--p-on);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   cursor: pointer;
 }
 
@@ -639,7 +633,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
 
 .hg-imp-bundle-row-name {
   font-size: 13.5px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   color: var(--p-on);
   overflow-wrap: anywhere;
 }
@@ -651,7 +645,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   color: var(--p-mut);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
 }
 
 .hg-imp-bundle-row-meta {
@@ -700,7 +694,7 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   min-height: 44px;
   padding: 8px 16px;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   line-height: 1.3;
   display: inline-flex;
   align-items: center;
@@ -759,85 +753,6 @@ html.theme-light:not(.theme-dynamic) .hg-imp-hero.is-error .hg-imp-hero-name {
   .hg-imp-footer {
     padding: 8px 16px 10px;
   }
-}
-
-/* ── Material 3 Dynamic Color Alignment ── */
-
-html.theme-dynamic .hg-imp-hero {
-  border-bottom-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-imp-dialog.is-mobile .hg-imp-hero {
-  border-color: transparent;
-}
-
-html.theme-dynamic .hg-imp-emblem {
-  box-shadow: var(--md3-elev-1, 0 1px 3px rgb(0 0 0 / .16));
-}
-
-html.theme-dynamic .hg-imp-hero-sub,
-html.theme-dynamic .hg-imp-hero-size {
-  color: var(--p-on-pc);
-  opacity: 1;
-}
-
-html.theme-dynamic .hg-imp-hero-close.ios-icon-button {
-  background: var(--md3-state-hover, transparent);
-  border-color: transparent;
-}
-
-html.theme-dynamic .hg-imp-desc,
-html.theme-dynamic .hg-imp-meta-chip:not(.is-verified):not(.is-accent),
-html.theme-dynamic .hg-imp-chip,
-html.theme-dynamic .hg-imp-raw-box,
-html.theme-dynamic .hg-imp-bundle-row:not(.is-selected) {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-imp-bundle-row.is-selected {
-  background: var(--p-pc);
-  border-color: transparent;
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-imp-bundle-row.is-selected .hg-imp-bundle-row-name,
-html.theme-dynamic .hg-imp-bundle-row.is-selected .hg-imp-bundle-row-meta {
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-imp-bundle-row.is-selected .hg-imp-bundle-ver {
-  background: color-mix(in srgb, var(--p-on-pc) 14%, transparent);
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .hg-imp-bundle-row.is-selected .hg-imp-status-pill.is-upgrade {
-  background: var(--p-primary);
-  color: var(--p-on-primary);
-  border-color: transparent;
-}
-
-html.theme-dynamic .hg-imp-status-pill.is-warn,
-html.theme-dynamic .hg-imp-invalid-note {
-  background: var(--p-tc, var(--p-sec));
-  border-color: transparent;
-  color: var(--p-on-tc, var(--p-on-sec));
-}
-
-html.theme-dynamic .hg-imp-error-card,
-html.theme-dynamic .hg-imp-hero.is-error {
-  background: var(--p-danger-c, var(--imp-danger-soft));
-  border-color: transparent;
-  color: var(--p-on-danger-c, var(--p-danger));
-}
-
-html.theme-dynamic .hg-imp-hero.is-error .hg-imp-hero-name,
-html.theme-dynamic .hg-imp-hero.is-error .hg-imp-hero-sub,
-html.theme-dynamic .hg-imp-error-card .hg-imp-error-icon {
-  color: var(--p-on-danger-c, var(--p-danger));
-}
-
-html.theme-dynamic .hg-imp-footer {
-  border-top-color: var(--p-outline-variant, var(--ios-edge));
 }
 
 @media (prefers-reduced-motion: reduce) {

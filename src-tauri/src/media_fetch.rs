@@ -95,6 +95,8 @@ pub(crate) async fn get_with_dns_headers(
             error
         };
         let mut next = network_policy::parse_target(raw).map_err(|e| policy_error("parse", e))?;
+        let mut headers = std::borrow::Cow::Borrowed(headers);
+        let mut crossed_origin = false;
         for hop in 0..=5 {
             let resolving = Instant::now();
             let (target, http) = crate::net::client_for_dns(next.as_str(), public_dns)
@@ -114,8 +116,11 @@ pub(crate) async fn get_with_dns_headers(
                 request = request.header(reqwest::header::IF_RANGE, value);
             }
             request = headers.apply(request, &target);
-            let response = request.send().await.map_err(|e| err_text(&e))?;
+            let mut response = request.send().await.map_err(|e| err_text(&e))?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if crossed_origin {
+                    response.extensions_mut().insert(crate::media_session::CrossedOrigin);
+                }
                 return Ok(response);
             }
             if hop == 5 {
@@ -127,6 +132,8 @@ pub(crate) async fn get_with_dns_headers(
                 .and_then(|h| h.to_str().ok())
                 .ok_or("NET_REDIRECT_MISSING_LOCATION")?;
             next = network_policy::redirect_target(&target, location).map_err(|e| policy_error("redirect", e))?;
+            crossed_origin |= target.origin() != next.origin();
+            crate::media_referer::ResolvedMediaHeaders::redirect(&mut headers, &target, &next);
             if crate::playback_log::enabled() {
                 crate::playback_log::record("network.redirect", json!({"resource": crate::playback_log::resource_id(raw), "from": crate::playback_log::resource_id(target.as_str()), "to": crate::playback_log::resource_id(next.as_str()), "status": response.status().as_u16(), "hop": hop + 1}));
             }
@@ -188,7 +195,7 @@ pub(crate) async fn fetch_body(
                 return Err(format!("HTTP {}", resp.status()));
             }
 
-            let response_url = resp.url().to_string();
+            let response_url = crate::media_session::response_url(url, &resp);
             if final_url
                 .as_ref()
                 .is_some_and(|known| known != &response_url)
@@ -336,11 +343,16 @@ pub(crate) async fn fetch_and_decode_image(
         )
         .await;
     };
-    let sid_owned = sid.to_string();
-    let policy = tokio::task::spawn_blocking(move || crate::source::source_media_policy(&sid_owned))
-        .await
-        .ok()
-        .flatten();
+    let policy = match crate::source::source_media_policy_cached(sid) {
+        Some(p) => Some(p),
+        None => {
+            let sid_owned = sid.to_string();
+            tokio::task::spawn_blocking(move || crate::source::source_media_policy(&sid_owned))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
     let (base_origin, image_headers, image_decrypt) = match policy {
         Some(p) => (
             p.default_origin.clone(),

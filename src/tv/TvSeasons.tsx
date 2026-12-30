@@ -37,11 +37,11 @@ export function TvSeasonModal({ series, currentId, onSeason, onClose }: {
   return (
     <TvModal id="tv-seasons" title={tr("series.seasons")} onClose={onClose}>
       {(sourceState === "unsupported" || activeSource?.capabilities.search) && (
-        <form className="tv-season-search" onSubmit={e => {
+        <form className="tv-season-search" data-tv-region="season-search" onSubmit={e => {
           e.preventDefault();
           if (query.trim()) series.search(query);
         }}>
-          <input data-tv-focus="season:query" type="search" value={query} onChange={e => setQuery(e.target.value)}
+          <input className="tv-input" data-tv-focus="season:query" type="search" value={query} onChange={e => setQuery(e.target.value)}
             placeholder={tr("series.search")} aria-label={tr("series.search")} />
           <button data-tv-focus="season:search" type="submit" disabled={!query.trim() || series.searching}>{tr("common.search")}</button>
           <button data-tv-focus="season:refresh" type="button" onClick={() => { setQuery(""); series.refresh(); }}>{tr("common.refresh")}</button>

@@ -2,7 +2,6 @@
 
 use crate::net::fetch_bytes_with_url;
 use once_cell::sync::Lazy;
-use percent_encoding::percent_decode_str;
 #[cfg(test)]
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use std::collections::HashMap;
@@ -15,10 +14,6 @@ static PL_LOADING: Lazy<Mutex<super::segment::FlightMap<Arc<String>>>> = Lazy::n
 #[cfg(test)]
 pub(super) fn enc(s: &str) -> String {
     utf8_percent_encode(s, NON_ALPHANUMERIC).to_string()
-}
-
-pub(super) fn dec(s: &str) -> String {
-    percent_decode_str(s).decode_utf8_lossy().to_string()
 }
 
 #[cfg(test)]

@@ -128,9 +128,10 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
           {BUILTIN_METAS.map((item) => {
             const active = catalog.locale === item.code;
             const recommended = catalog.recommendedLocale === item.code && !active;
-            const indexLetter = getLocaleIndexLetter(item.englishName, item.code);
+            const primaryName = item.label || item.englishName || item.code;
+            const indexLetter = getLocaleIndexLetter(item.englishName, item.code, item.label);
             const subParts = [
-              item.label && item.label.toLowerCase() !== item.englishName.toLowerCase() ? item.label : "",
+              item.englishName && item.englishName.toLowerCase() !== primaryName.toLowerCase() ? item.englishName : "",
               item.code,
             ].filter(Boolean);
             return (
@@ -148,7 +149,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                     <span className="hg-lang-index" aria-hidden="true">{indexLetter}</span>
                     <span className="hg-lang-info">
                       <span className="hg-lang-name-row">
-                        <span className="hg-lang-native">{item.englishName}</span>
+                        <span className="hg-lang-native">{primaryName}</span>
                         {recommended && <span className="hg-lang-badge is-rec">{tr("common.recommended")}</span>}
                       </span>
                       {subParts.length > 0 && <span className="hg-lang-sub">{subParts.join(" · ")}</span>}
@@ -183,10 +184,11 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                 item.packVersion &&
                 regPack.packVersion !== item.packVersion,
               );
-              const englishName = item.englishName || item.label || item.code;
-              const indexLetter = getLocaleIndexLetter(englishName, item.code);
+              const primaryName = item.label || item.englishName || item.code;
+              const englishName = item.englishName || "";
+              const indexLetter = getLocaleIndexLetter(englishName, item.code, item.label);
               const subParts = [
-                item.label && item.label.toLowerCase() !== englishName.toLowerCase() ? item.label : "",
+                englishName && englishName.toLowerCase() !== primaryName.toLowerCase() ? englishName : "",
                 item.code,
                 formatPackSize(item.sizeBytes),
               ].filter(Boolean);
@@ -206,7 +208,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                       <span className="hg-lang-index" aria-hidden="true">{indexLetter}</span>
                       <span className="hg-lang-info">
                         <span className="hg-lang-name-row">
-                          <span className="hg-lang-native">{englishName}</span>
+                          <span className="hg-lang-native">{primaryName}</span>
                           {typeof item.coverage === "number" && item.coverage < 100 && (
                             <span className="hg-lang-badge">{tr("i18n.percentTranslated", item.coverage)}</span>
                           )}
@@ -317,10 +319,11 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
               const task = catalog.downloads[pack.locale];
               const downloading = isDownloadingTask(task);
               const recommended = catalog.recommendedLocale === pack.locale;
-              const englishName = pack.name || pack.nativeName || pack.locale;
-              const indexLetter = getLocaleIndexLetter(englishName, pack.locale);
+              const primaryName = pack.nativeName || pack.name || pack.locale;
+              const englishName = pack.name || "";
+              const indexLetter = getLocaleIndexLetter(englishName, pack.locale, pack.nativeName);
               const subParts = [
-                pack.nativeName && pack.nativeName.toLowerCase() !== englishName.toLowerCase() ? pack.nativeName : "",
+                englishName && englishName.toLowerCase() !== primaryName.toLowerCase() ? englishName : "",
                 pack.locale,
                 formatPackSize(pack.sizeBytes),
               ].filter(Boolean);
@@ -340,7 +343,7 @@ export default function LanguageSettings({ open = true }: { open?: boolean }) {
                       <span className="hg-lang-index" aria-hidden="true">{indexLetter}</span>
                       <span className="hg-lang-info">
                         <span className="hg-lang-name-row">
-                          <span className="hg-lang-native">{englishName}</span>
+                          <span className="hg-lang-native">{primaryName}</span>
                           {recommended && <span className="hg-lang-badge is-rec">{tr("common.recommended")}</span>}
                           {pack.coverage < 100 && (
                             <span className="hg-lang-badge">{tr("i18n.percentTranslated", pack.coverage)}</span>

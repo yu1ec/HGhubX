@@ -57,22 +57,6 @@ html.theme-light .qlb-root:not(.is-tv) {
   --qlb-err-bg: #f9e3e1;
 }
 
-html.theme-dynamic .qlb-root:not(.is-tv),
-html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
-  --qlb-bg: var(--p-s2);
-  --qlb-border: var(--p-outline-variant, var(--ios-edge));
-  --qlb-hover: var(--md3-state-hover, var(--p-hover));
-  --qlb-dock-shadow: var(--md3-elev-2, 0 2px 8px rgba(0, 0, 0, 0.18));
-  --qlb-pop-shadow: var(--md3-elev-3, 0 6px 16px rgba(0, 0, 0, 0.22));
-  --qlb-warn-fg: var(--p-on-tc, var(--p-star, #e8c078));
-  --qlb-warn-bg: var(--p-tc, rgba(232, 192, 120, 0.15));
-  --qlb-rec-fg: var(--p-on-pc);
-  --qlb-rec-bg: var(--p-pc);
-  --qlb-err-fg: var(--p-on-danger-c, var(--p-danger));
-  --qlb-err-bg: var(--p-danger-c, rgba(255, 146, 139, 0.14));
-  --qlb-ease: var(--md3-ease-emphasized, cubic-bezier(0.2, 0, 0, 1));
-}
-
 .qlb-root.is-agreement {
   flex: none;
   margin-top: 12px;
@@ -156,7 +140,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   color: inherit;
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
@@ -201,7 +185,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
 
 .qlb-native-tag {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--qlb-dim);
   max-width: 96px;
   overflow: hidden;
@@ -349,7 +333,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   gap: 8px;
   padding: 6px 10px 4px;
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   color: var(--qlb-dim);
 }
 
@@ -416,7 +400,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
 
 .qlb-restore-title {
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   line-height: 1.3;
 }
 
@@ -441,7 +425,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   color: var(--p-on-primary, #191919);
   font: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
@@ -507,7 +491,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   background: var(--qlb-s3);
   color: var(--qlb-mut);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   font-variant-numeric: tabular-nums;
 }
 
@@ -531,7 +515,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   flex-wrap: wrap;
   gap: 6px;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.3;
 }
 
@@ -571,7 +555,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.3;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -608,7 +592,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   background: var(--qlb-rec-bg);
   color: var(--qlb-rec-fg);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -624,7 +608,7 @@ html.theme-dynamic.theme-light .qlb-root:not(.is-tv) {
   flex-shrink: 0;
 }
 
-html.theme-light:not(.theme-dynamic) .qlb-root:not(.is-tv) .qlb-dl-bar {
+html.theme-light .qlb-root:not(.is-tv) .qlb-dl-bar {
   background: rgba(142, 53, 45, 0.2);
 }
 
@@ -1025,35 +1009,6 @@ html[data-legacy-flex-gap] .qlb-root.is-tv .qlb-error-box > * + * { margin-left:
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--ios-glass-solid, var(--glass-bg-strong, var(--qlb-bg)));
-}
-
-/* Material 3 dynamic color alignment (never affects TV or non-dynamic themes) */
-html.theme-dynamic .qlb-root:not(.is-tv) .qlb-pill-group,
-html.theme-dynamic .qlb-root:not(.is-tv) .qlb-popover {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--qlb-bg);
-}
-
-html.theme-dynamic .qlb-root:not(.is-tv) .qlb-item.is-selected {
-  background: var(--p-pc);
-  border-color: transparent;
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .qlb-root:not(.is-tv) .qlb-item.is-selected .qlb-item-sub {
-  color: var(--p-on-pc);
-  opacity: 0.86;
-}
-
-html.theme-dynamic .qlb-root:not(.is-tv) .qlb-item.is-selected .qlb-index {
-  border-color: var(--p-outline-variant, transparent);
-  background: var(--md3-state-hover, var(--p-hover));
-  color: var(--p-on-pc);
-}
-
-html.theme-dynamic .qlb-root:not(.is-tv) .qlb-dl-bar {
-  background: var(--md3-state-pressed, rgba(128, 128, 128, 0.24));
 }
 
 @media (prefers-reduced-motion: reduce) {

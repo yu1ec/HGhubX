@@ -5,59 +5,13 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, copyFileSyn
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import zlib from "node:zlib";
+import { readOpaqueIcon } from "./icon-png.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const source = join(root, "src-tauri", "icons", "ios", "source.svg");
 const target = join(root, "src-tauri", "icons", "ios");
 const catalog = JSON.parse(readFileSync(join(root, "scripts", "fixtures", "ios-appicon-contents.json"), "utf8"));
 const slots = catalog.images;
-
-function pngInfo(data) {
-  if (!data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error("not a PNG");
-  let offset = 8;
-  const chunks = [];
-  while (offset < data.length) {
-    const length = data.readUInt32BE(offset);
-    const kind = data.toString("ascii", offset + 4, offset + 8);
-    const body = data.subarray(offset + 8, offset + 8 + length);
-    chunks.push([kind, body]);
-    offset += length + 12;
-  }
-  const ihdr = chunks.find(([kind]) => kind === "IHDR")?.[1];
-  if (!ihdr) throw new Error("missing IHDR");
-  const width = ihdr.readUInt32BE(0), height = ihdr.readUInt32BE(4);
-  const depth = ihdr[8], colorType = ihdr[9], interlace = ihdr[12];
-  if (depth !== 8 || ![2, 6].includes(colorType) || interlace !== 0) throw new Error("unsupported PNG encoding");
-  const channels = colorType === 6 ? 4 : 3, stride = width * channels;
-  const raw = zlib.inflateSync(Buffer.concat(chunks.filter(([kind]) => kind === "IDAT").map(([, body]) => body)));
-  if (raw.length !== (stride + 1) * height) throw new Error("invalid PNG scanline length");
-  let previous = Buffer.alloc(stride);
-  for (let y = 0; y < height; y += 1) {
-    const filter = raw[y * (stride + 1)];
-    const row = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
-    for (let x = 0; x < stride; x += 1) {
-      const left = x >= channels ? row[x - channels] : 0;
-      const above = previous[x];
-      const corner = x >= channels ? previous[x - channels] : 0;
-      let prediction = 0;
-      if (filter === 1) prediction = left;
-      else if (filter === 2) prediction = above;
-      else if (filter === 3) prediction = Math.floor((left + above) / 2);
-      else if (filter === 4) {
-        const p = left + above - corner;
-        const pa = Math.abs(p - left), pb = Math.abs(p - above), pc = Math.abs(p - corner);
-        prediction = pa <= pb && pa <= pc ? left : pb <= pc ? above : corner;
-      } else if (filter !== 0) throw new Error(`unsupported PNG filter ${filter}`);
-      row[x] = (row[x] + prediction) & 255;
-    }
-    if (colorType === 6) {
-      for (let x = 3; x < stride; x += 4) if (row[x] !== 255) throw new Error("iOS artwork must be fully opaque");
-    }
-    previous = row;
-  }
-  return { width, height };
-}
 
 if (!existsSync(source)) throw new Error(`Missing iOS source: ${source}`);
 const sourceSvg = readFileSync(source, "utf8");
@@ -78,7 +32,7 @@ try {
   for (const slot of slots) {
     const [width, height] = slot.size.split("x").map(value => Number(value) * Number(slot.scale[0]));
     const sourcePng = join(generated, slot.filename);
-    const info = pngInfo(readFileSync(sourcePng));
+    const info = readOpaqueIcon(readFileSync(sourcePng));
     if (info.width !== width || info.height !== height) throw new Error(`Wrong dimensions for ${slot.filename}`);
     copyFileSync(sourcePng, join(target, slot.filename));
   }

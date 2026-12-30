@@ -290,7 +290,10 @@ try {
     assert.deepEqual(matches.WDSJ.slice(0, 3), ["video:1", "video:4", "video:2"]); assert(matches.DSJ.includes("video:1")); assert.deepEqual(matches["wdai sj2"], ["video:5"]);
     for (const key of "WDSJ") await activate(page, `search:key:${key}`);
     await page.waitForTimeout(350); assert.equal(await activeKey(page), "search:key:J");
-    await page.waitForFunction(() => document.querySelector(".tv-search-query")?.textContent === "WDSJ");
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".tv-search-query");
+      return (el instanceof HTMLInputElement ? el.value : el?.textContent) === "WDSJ";
+    });
     await page.locator('[data-tv-focus="search:video:1"]').waitFor();
     await screenshot(page, "search-1280x720.png");
     assert.equal((await calls(page, "api_search")).length, 0); assert((await page.evaluate(() => window.__tvFixture.postMax)) <= 2);
@@ -590,7 +593,7 @@ try {
     await page.waitForFunction(() => window.__tvFixture.exits === 1);
 
     for (const d of ["0", "0", "0", "0"]) await page.keyboard.press(d);
-    await page.getByText("PIN 码错误，请重新输入").waitFor();
+    await page.getByText("启动密码错误，请重新输入").waitFor();
     for (const d of ["2", "5", "8", "0"]) await activate(page, `pin-gate-key-${d}`);
     await page.locator('[data-tv-region="home-推荐"] .tv-card').first().waitFor();
     assert.equal(await gate.count(), 0);
@@ -605,14 +608,14 @@ try {
     await activate(page, "settings-general");
     await activate(page, "pin-change");
     const pinModal = page.locator('[data-tv-modal="settings-pin"]');
-    await pinModal.getByText("请输入当前 4 位 PIN 码", { exact: true }).waitFor();
+    await pinModal.getByText("请输入当前启动密码", { exact: true }).waitFor();
     for (const d of ["2", "5", "8", "0", "1", "3", "5", "7", "1", "3", "5", "7"]) await page.keyboard.press(d);
     await page.getByText("启动密码已更新").waitFor();
     await pinModal.waitFor({ state: "detached" });
     await activate(page, "pin-toggle");
-    await pinModal.getByText("请输入当前 4 位 PIN 码以关闭启动密码", { exact: true }).waitFor();
+    await pinModal.getByText("请输入当前启动密码以关闭", { exact: true }).waitFor();
     for (const d of ["2", "5", "8", "0"]) await page.keyboard.press(d);
-    await page.getByText("PIN 码错误，请重试").waitFor();
+    await page.getByText("启动密码错误，请重试").waitFor();
     for (const d of ["1", "3", "5", "7"]) await page.keyboard.press(d);
     await page.getByText("启动密码已关闭").waitFor();
     assert.equal(await toggle.getAttribute("aria-checked"), "false");

@@ -1,8 +1,8 @@
 import { LiquidIndicator, Loader } from "../shared/ui/ios/effects";
-import { Button } from "../shared/ui/ios/controls";
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type Page, type Tab } from "../shared/model/store";
-import { PageCoveredContext } from "../shared/model/pageVisibility";
+import { Button, Form, Input } from "../shared/ui/ios/controls";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type AnimationEvent as ReactAnimationEvent, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { NAV_BUCKETS, useAccount, useLoginModal, useNavigation, useNavigationActions, useNavigationStack, usePlaybackChrome, usePreferences, useSourceState, useToast, type NavBucket, type Page, type Tab } from "../shared/model/store";
+import { PageCoveredContext, PageEnteringContext } from "../shared/model/pageVisibility";
 import {
   clearDesktopVideoDimensions,
   exitPortraitDock,
@@ -30,7 +30,6 @@ import { ActiveSourcePill } from "../shared/ui/ActiveSourcePill";
 import { api, APP_VERSION, isMobile, platform, selfTest, type SourceCookiesUpdatedEvent } from "../shared/api/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { exportSourceOrganizationMap } from "../shared/lan/merge";
 import {
   LAN_EVENTS,
   type LanHandoffEvent,
@@ -41,15 +40,12 @@ import {
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import { autoLineEnabled } from "../shared/network/autoLine";
 import { readLanBgSync, writeLanBgSync } from "../shared/storage/storage";
-import {
-  applyStandardLanSyncPayload,
-  isLanInterconnectForegroundActive,
-  notifyLanSourceChanged,
-  standardDeviceKind,
-} from "../features/settings/lanBridge";
+import { isLanInterconnectForegroundActive } from "../features/settings/lanForeground";
+import { notifySourceChanged } from "../shared/lib/sourceEvents";
 import { runBack, subscribeNativeBack, syncOhosBackIntercept, useHasBackConsumer } from "../shared/lib/back";
 import { retainDarkSystemBarSurface } from "../shared/lib/systemTheme";
-import { useEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
+import { findPreviousStackLayer, useEdgeSwipeBack, wasRecentEdgeSwipeBack } from "../shared/ui/hooks/useEdgeSwipeBack";
+import { useDelayedUnmount } from "../shared/ui/hooks/useDelayedUnmount";
 import { useLongPress } from "../shared/ui/hooks/useLongPress";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { exitDocumentFullscreen, getFullscreenElement } from "../shared/lib/fullscreen";
@@ -59,8 +55,16 @@ import { DuoSeatedDeckContext, HomeNavIdleContext, type HomeNavIdle } from "../f
 import { Empty, ToastHost } from "../shared/ui/ui";
 import ErrorBoundary from "../shared/ui/ErrorBoundary";
 import { tracePlayback } from "../shared/diagnostics/playbackDiagnostics";
-import { IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "../shared/ui/icons";
-import { useAndroidMd3Enabled } from "../shared/lib/dynamicColor";
+import { IBack, IClose, IGrid, IGridF, IHome, IHomeF, ISearch, ISearchF, IUser, IUserF } from "../shared/ui/icons";
+import {
+  blurMobileSearchDockInput,
+  changeMobileSearchDock,
+  clearMobileSearchDock,
+  registerMobileSearchDockInput,
+  setMobileSearchDockHosted,
+  submitMobileSearchDock,
+  useMobileSearchDockState,
+} from "../shared/model/mobileSearchDock";
 import { isNativePipActive, subscribeNativePip } from "../features/playback/nativePip";
 import { isVideoInWebPip, subscribeWebPip } from "../features/playback/webPip";
 import AppUpdateDot from "../shared/ui/AppUpdateDot";
@@ -84,12 +88,67 @@ const LazyAppUpdatePrompt = lazy(() => import("../features/settings/AppUpdatePro
 // Feed (+ hls.js) is separated from the initial shell so cold start mounts chrome and
 // starts app_boot / autoLine / api_feed before compiling the 524 kB media engine.
 const Feed = lazy(() => import("../features/feed/Feed"));
-const Search = lazy(() => import("../features/search/Search"));
-const RankPage = lazy(() => import("../features/search/Search").then(module => ({ default: module.RankPage })));
-const Category = lazy(() => import("../features/category/Category"));
-const ChannelPage = lazy(() => import("../features/category/Category").then(module => ({ default: module.ChannelPage })));
-const Profile = lazy(() => import("../features/account/Profile"));
-const SettingsPage = lazy(() => import("../features/settings/Settings"));
+const loadSearch = () => import("../features/search/Search");
+const LazySearch = lazy(loadSearch);
+const RankPage = lazy(() => loadSearch().then(module => ({ default: module.RankPage })));
+const loadCategory = () => import("../features/category/Category");
+const LazyCategory = lazy(loadCategory);
+const ChannelPage = lazy(() => loadCategory().then(module => ({ default: module.ChannelPage })));
+const loadProfile = () => import("../features/account/Profile");
+const LazyProfile = lazy(loadProfile);
+const loadSettings = () => import("../features/settings/Settings");
+const LazySettingsPage = lazy(loadSettings);
+
+// Only warm code chunks on idle. Never mount pages, start IPC or cache a failed import.
+let WarmSearch: typeof import("../features/search/Search").default | undefined;
+let WarmCategory: typeof import("../features/category/Category").default | undefined;
+let WarmProfile: typeof import("../features/account/Profile").default | undefined;
+let WarmSettingsPage: typeof import("../features/settings/Settings").default | undefined;
+
+function useWarmRootTabs(active: boolean, availableTabs: readonly Tab[]) {
+  const canSearch = availableTabs.includes("search");
+  const canCategory = availableTabs.includes("category");
+  const canProfile = availableTabs.includes("profile");
+  useEffect(() => {
+    if (!active) return;
+    if ((!canSearch || WarmSearch) && (!canCategory || WarmCategory) && (!canProfile || WarmProfile)) return;
+    let idle: number | undefined;
+    const warm = () => {
+      if (canSearch && !WarmSearch) void loadSearch().then(module => { WarmSearch = module.default; }).catch(() => {});
+      if (canCategory && !WarmCategory) void loadCategory().then(module => { WarmCategory = module.default; }).catch(() => {});
+      if (canProfile && !WarmProfile) void loadProfile().then(module => { WarmProfile = module.default; }).catch(() => {});
+    };
+    const delay = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        idle = window.requestIdleCallback(warm, { timeout: 2200 });
+      } else warm();
+    }, 1200);
+    return () => {
+      window.clearTimeout(delay);
+      if (idle !== undefined) window.cancelIdleCallback?.(idle);
+    };
+  }, [active, canSearch, canCategory, canProfile]);
+}
+
+function useWarmSettings(active: boolean) {
+  useEffect(() => {
+    if (!isMobile || !active || WarmSettingsPage) return;
+    let idle: number | undefined;
+    const warm = () => {
+      if (!WarmSettingsPage) void loadSettings().then(module => { WarmSettingsPage = module.default; }).catch(() => {});
+    };
+    const delay = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        idle = window.requestIdleCallback(warm, { timeout: 1200 });
+      } else warm();
+    }, 300);
+    return () => {
+      window.clearTimeout(delay);
+      if (idle !== undefined) window.cancelIdleCallback?.(idle);
+    };
+  }, [active]);
+}
+
 const SourceQuickSwitcher = lazy(() => import("../features/settings/SourceQuickSwitcher"));
 const SourceManager = lazy(() => import("../features/settings/SourceManager"));
 const LinePicker = lazy(() => import("../features/settings/LinePicker"));
@@ -156,6 +215,7 @@ function useAvailableTabs(): readonly Tab[] {
 
 type TabSwipeVisual = {
   phase: "idle" | "dragging" | "settling";
+  dragTabs: readonly Tab[];
   visibleTabs: readonly Tab[];
   targetTab: Tab | null;
   targetIndex: number;
@@ -165,6 +225,7 @@ type TabSwipeVisual = {
 
 const IDLE_TAB_SWIPE: TabSwipeVisual = {
   phase: "idle",
+  dragTabs: [],
   visibleTabs: [],
   targetTab: null,
   targetIndex: 0,
@@ -176,6 +237,8 @@ type TabSwipeBridge = {
   visual: TabSwipeVisual;
   panesRef: { current: Partial<Record<Tab, HTMLDivElement | null>> };
   posRef: { current: number };
+  prewarmTabRef: { current: ((key: Tab) => void) | null };
+  prewarmTab: (key: Tab) => void;
   startDrag: (startIndex: number, tabs: readonly Tab[]) => void;
   moveDrag: (pos: number, tabs: readonly Tab[]) => void;
   endDrag: (fromPos: number, targetIndex: number, tabs: readonly Tab[]) => void;
@@ -183,28 +246,27 @@ type TabSwipeBridge = {
   clearSuppress: () => void;
 };
 
-const TAB_SWIPE_SETTLE_MS = 280;
+const TAB_SWIPE_SETTLE_MS = 240;
 const TAB_SWIPE_SETTLE_TRANSITION = `transform ${TAB_SWIPE_SETTLE_MS}ms cubic-bezier(.22, 1, .36, 1)`;
-const TAB_WARM_STANDBY_MS = 4000;
+const TAB_TRANSITION_MS = 210;
+const TAB_WARM_STANDBY_MS = 45_000;
+const TAB_PREWARM_TTL_MS = 2_500;
 const EMPTY_WARM_TABS: ReadonlySet<Tab> = new Set();
-const DARK_SYSTEM_BAR_TAB_DEBOUNCE_MS = 120;
+const DARK_SYSTEM_BAR_TAB_DEBOUNCE_MS = 260;
 
-function applyTabEdgeRubberBand(raw: number, maxIndex: number): number {
+function clampTabDragPos(raw: number, maxIndex: number): number {
   if (maxIndex <= 0) return 0;
-  if (raw < 0) return -Math.min(0.18, -raw * 0.22);
-  if (raw > maxIndex) return maxIndex + Math.min(0.18, (raw - maxIndex) * 0.22);
-  return raw;
+  return Math.max(0, Math.min(maxIndex, raw));
 }
 
 function sameTabList(a: readonly Tab[], b: readonly Tab[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
-const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRail = false, onOpenSourceSwitcher }: {
+const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", onOpenSourceSwitcher }: {
   swipe: TabSwipeBridge;
   homeIdle?: HomeNavIdle | null;
   duoEdge?: DuoBarEdge;
-  navRail?: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
   const updateDescription = useId();
@@ -218,11 +280,203 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
   ] as const;
   const duoVertical = duoEdge === "right" || duoEdge === "left";
   const allAvailable = allItems.filter(item => availableTabs.includes(item.key));
-  const searchItem = duoVertical ? allAvailable.find(item => item.key === "search") : undefined;
-  const items = searchItem ? allAvailable.filter(item => item.key !== "search") : allAvailable;
+  const rawSearchItem = allAvailable.find(item => item.key === "search");
+  const mainItems = rawSearchItem ? allAvailable.filter(item => item.key !== "search") : allAvailable;
+  const splitSearch = !duoVertical && Boolean(rawSearchItem) && mainItems.length > 0;
+  const duoSearchItem = duoVertical && mainItems.length > 0 ? rawSearchItem : undefined;
+  const splitSearchItem = splitSearch ? rawSearchItem : undefined;
+  const items = (duoSearchItem || splitSearchItem) ? mainItems : allAvailable;
   const tabKeys = items.map(item => item.key);
+  const lastMainTabRef = useRef<Tab>(
+    tab !== "search" && items.some(item => item.key === tab) ? tab : (items[0]?.key ?? "home"),
+  );
+  if (tab !== "search" && items.some(item => item.key === tab)) {
+    lastMainTabRef.current = tab;
+  }
+  const returnTabItem = items.find(item => item.key === lastMainTabRef.current) ?? items[0];
   const activeIndex = items.findIndex(item => item.key === tab);
-  const index = Math.max(0, activeIndex);
+  const fallbackIndex = Math.max(0, items.findIndex(item => item.key === returnTabItem?.key));
+  const index = activeIndex >= 0 ? activeIndex : fallbackIndex;
+  const searchMorph = splitSearch && tab === "search";
+  const dockState = useMobileSearchDockState();
+  const navRef = useRef<HTMLElement>(null);
+  const searchShellRef = useRef<HTMLDivElement>(null);
+  const prevSearchMorphRef = useRef(searchMorph);
+
+  useEffect(() => {
+    setMobileSearchDockHosted(splitSearch);
+    return () => setMobileSearchDockHosted(false);
+  }, [splitSearch]);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const changed = prevSearchMorphRef.current !== searchMorph;
+    prevSearchMorphRef.current = searchMorph;
+    if (!nav || !changed) return;
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      delete nav.dataset.searchMorphing;
+      return;
+    }
+    nav.dataset.searchMorphing = "true";
+    const shell = searchShellRef.current;
+    const clear = () => {
+      delete nav.dataset.searchMorphing;
+    };
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === shell && event.propertyName === "width") clear();
+    };
+    shell?.addEventListener("transitionend", onEnd);
+    const timer = window.setTimeout(clear, 320);
+    return () => {
+      shell?.removeEventListener("transitionend", onEnd);
+      window.clearTimeout(timer);
+      delete nav.dataset.searchMorphing;
+    };
+  }, [searchMorph]);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav || typeof window === "undefined") return;
+    const resetLift = () => {
+      nav.style.removeProperty("--search-ime-lift");
+      delete nav.dataset.imeLifted;
+      delete nav.dataset.imeTracking;
+      delete nav.dataset.imeAnimating;
+    };
+    if (!searchMorph) {
+      resetLift();
+      return;
+    }
+
+    let rafId = 0;
+    let settleRafId = 0;
+    let trackTimer = 0;
+    let animTimer = 0;
+    let currentLift = 0;
+    let lastCommitTs = 0;
+    let basePadBottom = parseFloat(window.getComputedStyle(nav).paddingBottom) || 0;
+
+    const readEffectiveLift = (): number => {
+      const parent = nav.offsetParent instanceof HTMLElement ? nav.offsetParent : null;
+      const containerBottom = parent ? parent.getBoundingClientRect().bottom : window.innerHeight;
+      const vv = window.visualViewport;
+      const vvOverlap = vv
+        ? Math.max(0, Math.round(containerBottom - (vv.offsetTop + vv.height)))
+        : 0;
+      const nativeRaw = document.documentElement.style.getPropertyValue("--native-ime-overlap");
+      const nativeOverlap = nativeRaw ? Math.max(0, Math.round(parseFloat(nativeRaw) || 0)) : 0;
+      const raw = Math.max(vvOverlap > 20 ? vvOverlap : 0, nativeOverlap > 20 ? nativeOverlap : 0);
+      if (raw <= 0) return 0;
+      return Math.max(0, Math.round(raw + 8 - basePadBottom));
+    };
+
+    const reducedMotion = () =>
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+
+    const commitLift = (nextLift: number) => {
+      if (nextLift === currentLift) return;
+      if (currentLift > 0 && nextLift > 0 && Math.abs(nextLift - currentLift) <= 1) return;
+
+      const now = performance.now();
+      const dt = now - lastCommitTs;
+      const step = Math.abs(nextLift - currentLift);
+      const continuous =
+        !reducedMotion()
+        && lastCommitTs > 0
+        && dt > 0
+        && dt <= 90
+        && (currentLift > 0 || step < 140);
+
+      currentLift = nextLift;
+      lastCommitTs = now;
+
+      window.clearTimeout(trackTimer);
+      window.clearTimeout(animTimer);
+      if (continuous) {
+        nav.dataset.imeTracking = "true";
+        delete nav.dataset.imeAnimating;
+        trackTimer = window.setTimeout(() => {
+          delete nav.dataset.imeTracking;
+        }, 120);
+      } else {
+        delete nav.dataset.imeTracking;
+        if (!reducedMotion()) {
+          nav.dataset.imeAnimating = "true";
+          animTimer = window.setTimeout(() => {
+            delete nav.dataset.imeAnimating;
+          }, 270);
+        }
+      }
+
+      if (nextLift > 0) {
+        nav.style.setProperty("--search-ime-lift", `${nextLift}px`);
+        nav.dataset.imeLifted = "true";
+      } else {
+        nav.style.setProperty("--search-ime-lift", "0px");
+        delete nav.dataset.imeLifted;
+      }
+    };
+
+    const syncLift = () => {
+      rafId = 0;
+      if (currentLift === 0) {
+        basePadBottom = parseFloat(window.getComputedStyle(nav).paddingBottom) || 0;
+      }
+      const nextLift = readEffectiveLift();
+      if (currentLift === 0 && nextLift > 0) {
+        // Hold initial 0 -> >0 commit by one animation frame so Android ADJUST_RESIZE layout
+        // shrink and iOS visualViewport resize+scroll pairs coalesce cleanly without twitching.
+        if (!settleRafId) {
+          settleRafId = window.requestAnimationFrame(() => {
+            settleRafId = 0;
+            commitLift(readEffectiveLift());
+          });
+        }
+        return;
+      }
+      if (settleRafId) {
+        window.cancelAnimationFrame(settleRafId);
+        settleRafId = 0;
+      }
+      commitLift(nextLift);
+    };
+
+    const scheduleSync = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(syncLift);
+    };
+
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === nav && event.propertyName === "transform") {
+        window.clearTimeout(animTimer);
+        delete nav.dataset.imeAnimating;
+      }
+    };
+
+    const vv = window.visualViewport;
+    const styleObserver = typeof MutationObserver === "function"
+      ? new MutationObserver(scheduleSync)
+      : null;
+    styleObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+
+    syncLift();
+    vv?.addEventListener("resize", scheduleSync);
+    vv?.addEventListener("scroll", scheduleSync);
+    window.addEventListener("resize", scheduleSync);
+    nav.addEventListener("transitionend", onTransitionEnd);
+
+    return () => {
+      vv?.removeEventListener("resize", scheduleSync);
+      vv?.removeEventListener("scroll", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+      nav.removeEventListener("transitionend", onTransitionEnd);
+      styleObserver?.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (settleRafId) window.cancelAnimationFrame(settleRafId);
+      window.clearTimeout(trackTimer);
+      window.clearTimeout(animTimer);
+      resetLift();
+    };
+  }, [searchMorph]);
   const glassRef = useRef<HTMLDivElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const glowRef = useRef<HTMLSpanElement>(null);
@@ -237,6 +491,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
     left: number;
     width: number;
     dragging: boolean;
+    edgeBlocked: boolean;
     lastSlot: number;
     lastPos: number;
   } | null>(null);
@@ -313,6 +568,111 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
     if (settleRafRef.current) window.cancelAnimationFrame(settleRafRef.current);
   }, []);
 
+  const overVideo = tab === "home";
+  const shrinkEligible = !duoVertical && !overVideo && !searchMorph;
+  const [shrunk, setShrunk] = useState(false);
+  const effectiveShrunk = shrinkEligible && shrunk;
+  const shrunkRef = useRef(effectiveShrunk);
+  shrunkRef.current = effectiveShrunk;
+
+  useEffect(() => {
+    setShrunk(false);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!shrinkEligible) setShrunk(false);
+  }, [shrinkEligible]);
+
+  useEffect(() => {
+    if (!shrinkEligible) return;
+    const lastTop = new WeakMap<HTMLElement, number>();
+    let dir = 0;
+    let acc = 0;
+    let rafId = 0;
+    let pendingTarget: HTMLElement | null = null;
+    let cachedTarget: HTMLElement | null = null;
+    let cachedPane: Element | null = null;
+
+    const isHorizontalTarget = (el: HTMLElement) => {
+      const cls = el.classList;
+      return (
+        cls.contains("scroll-x")
+        || cls.contains("ios-shelf-rail")
+        || cls.contains("ios-channel-tab-strip")
+        || cls.contains("ios-category-links")
+      );
+    };
+
+    const resolveActiveScroller = (target: HTMLElement) => {
+      if (target === cachedTarget && cachedTarget.isConnected && cachedPane?.classList.contains("ios-tab-active")) {
+        return true;
+      }
+      if (target.closest(".ios-overlay")) return false;
+      const pane = target.closest("[data-tab-pane].ios-tab-active");
+      if (!pane) return false;
+      cachedTarget = target;
+      cachedPane = pane;
+      return true;
+    };
+
+    const processScroll = () => {
+      rafId = 0;
+      const target = pendingTarget;
+      pendingTarget = null;
+      if (!target || !target.isConnected || dragRef.current?.dragging) return;
+      if (!resolveActiveScroller(target)) return;
+      if (target.scrollHeight <= target.clientHeight + 80) return;
+      const y = target.scrollTop;
+      const prev = lastTop.get(target);
+      lastTop.set(target, y);
+      if (prev === undefined) return;
+      const dy = y - prev;
+      let nextShrunk: boolean | null = null;
+      if (y <= 24) {
+        dir = 0;
+        acc = 0;
+        if (shrunkRef.current) nextShrunk = false;
+      } else if (dy > 0) {
+        if (dir !== 1) { dir = 1; acc = 0; }
+        acc += dy;
+        if (y >= 72 && acc >= 28) {
+          acc = 0;
+          if (!shrunkRef.current) nextShrunk = true;
+        }
+      } else if (dy < 0) {
+        if (dir !== -1) { dir = -1; acc = 0; }
+        acc += -dy;
+        if (acc >= 24) {
+          acc = 0;
+          if (shrunkRef.current) nextShrunk = false;
+        }
+      }
+      if (nextShrunk !== null && !document.querySelector(".ios-overlay.is-open")) {
+        setShrunk(nextShrunk);
+      }
+    };
+
+    const onScroll = (event: Event) => {
+      if (dragRef.current?.dragging) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || isHorizontalTarget(target)) return;
+      pendingTarget = target;
+      if (!rafId) rafId = window.requestAnimationFrame(processScroll);
+    };
+
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("scroll", onScroll, true);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      pendingTarget = null;
+      cachedTarget = null;
+      cachedPane = null;
+    };
+  }, [shrinkEligible]);
+
   useLayoutEffect(() => {
     const drop = dropRef.current;
     const justEndedDrag = wasDraggingRef.current && !dragState.active;
@@ -335,7 +695,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
     }
     dropPosRef.current = index;
     drop.style.transform = targetTransform;
-  }, [dragState.active, index]);
+  }, [dragState.active, index, effectiveShrunk]);
 
   const flushDragFrame = () => {
     dragRafRef.current = 0;
@@ -351,7 +711,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (duoVertical || navRail) return;
+    if (duoVertical || effectiveShrunk || searchMorph) return;
     suppressClickRef.current = false;
     window.clearTimeout(suppressTimerRef.current);
     if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -369,6 +729,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
       left: rect.left,
       width: rect.width,
       dragging: false,
+      edgeBlocked: false,
       lastSlot: index,
       lastPos: index,
     };
@@ -387,25 +748,43 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
       drag.lastX = e.clientX;
       drag.lastTime = now;
     }
+    const maxIndex = Math.max(0, items.length - 1);
     if (!drag.dragging) {
+      if (shrinkEligible && !shrunkRef.current && dy >= 24 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        dragRef.current = null;
+        homeLongPress.cancel();
+        if (glowRef.current) glowRef.current.style.opacity = "0";
+        suppressClickRef.current = true;
+        window.clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = window.setTimeout(() => { suppressClickRef.current = false; }, 120);
+        triggerHaptic("tick");
+        setShrunk(true);
+        return;
+      }
       if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.1) return;
+      // Ignore outward drags at the first/last tab edge so dragging past Home left or Profile right
+      // never shifts panes off-screen, enters swiping, or pauses Home playback; reversing inward still drags.
+      if (maxIndex <= 0 || (drag.startIndex === 0 && dx < 0) || (drag.startIndex === maxIndex && dx > 0)) {
+        drag.edgeBlocked = true;
+        return;
+      }
       homeLongPress.cancel();
+      drag.edgeBlocked = false;
       drag.dragging = true;
       try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       swipe.startDrag(drag.startIndex, tabKeys);
       setDragState({ active: true, previewIndex: drag.startIndex });
     }
-    const maxIndex = Math.max(0, items.length - 1);
     const slotWidth = drag.width / Math.max(1, items.length);
     const rawPos = drag.startIndex + dx / slotWidth;
-    const pos = applyTabEdgeRubberBand(rawPos, maxIndex);
+    const pos = clampTabDragPos(rawPos, maxIndex);
     drag.lastPos = pos;
     const lightX = Math.max(0, Math.min(drag.width, e.clientX - drag.left));
     pendingDragRef.current = { pos, lightX, tabs: tabKeys };
     if (!dragRafRef.current) {
       dragRafRef.current = window.requestAnimationFrame(flushDragFrame);
     }
-    const slot = Math.round(Math.max(0, Math.min(maxIndex, pos)));
+    const slot = Math.round(pos);
     if (slot !== drag.lastSlot) {
       drag.lastSlot = slot;
       setDragState({ active: true, previewIndex: slot });
@@ -438,12 +817,12 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
       const maxIndex = Math.max(0, items.length - 1);
       const slotWidth = drag.width / Math.max(1, items.length);
       const dx = e.clientX - drag.startX;
-      const fromPos = drag.lastPos;
+      const fromPos = clampTabDragPos(drag.lastPos, maxIndex);
       let target = drag.startIndex;
       if (!cancelled) {
-        const clamped = Math.max(0, Math.min(maxIndex, drag.startIndex + dx / slotWidth));
+        const clamped = clampTabDragPos(drag.startIndex + dx / slotWidth, maxIndex);
         const flickBias = Math.abs(drag.vx) >= 0.55 ? Math.sign(drag.vx) * 0.25 : 0;
-        target = Math.round(Math.max(0, Math.min(maxIndex, clamped + flickBias)));
+        target = Math.round(clampTabDragPos(clamped + flickBias, maxIndex));
         if (target === drag.startIndex && (Math.abs(dx) >= 24 || Math.abs(drag.vx) >= 0.35)) {
           const dir = Math.abs(drag.vx) >= 0.35 ? Math.sign(drag.vx) : Math.sign(dx);
           target = Math.max(0, Math.min(maxIndex, drag.startIndex + dir));
@@ -451,12 +830,23 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
       }
       swipe.endDrag(fromPos, target, tabKeys);
       if (!cancelled && target !== drag.startIndex) setTab(items[target].key);
+    } else if (drag.edgeBlocked) {
+      suppressClickRef.current = true;
+      window.clearTimeout(suppressTimerRef.current);
+      suppressTimerRef.current = window.setTimeout(() => { suppressClickRef.current = false; }, 80);
     }
     if (glowRef.current) glowRef.current.style.opacity = "0";
     setDragState({ active: false, previewIndex: index });
   };
 
   const onClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (effectiveShrunk) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerHaptic("tick");
+      setShrunk(false);
+      return;
+    }
     if (!suppressClickRef.current) return;
     suppressClickRef.current = false;
     e.preventDefault();
@@ -464,34 +854,29 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
   };
 
   const previewIndex = dragState.active ? dragState.previewIndex : activeIndex;
-  const overVideo = tab === "home";
-  const md3 = useAndroidMd3Enabled();
-  const iconSize = md3 ? 24 : 22;
+  const iconSize = 22;
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const idlePhase = homeIdle && (keyboardFocus || dragState.active ? "visible" : homeIdle.phase);
   const hidden = idlePhase === "hidden";
 
-  return <nav className="hg-tabbar ios-mobile-nav" aria-label={tr("app.mainNavigation")} data-over-video={overVideo}
-      data-md3-rail={navRail ? "true" : undefined}
-      data-home-nav-idle={idlePhase || undefined} inert={hidden || undefined} aria-hidden={hidden || undefined}
-      style={homeIdle ? { "--idle-controls-opacity": homeIdle.fadeOpacity } as CSSProperties : undefined}
-      onPointerDownCapture={homeIdle?.onActivity}
-      onFocusCapture={(event) => {
-        try { setKeyboardFocus(event.target.matches(":focus-visible")); } catch { setKeyboardFocus(false); }
-        homeIdle?.onActivity();
-      }}
-      onBlurCapture={(event) => {
-        if (event.currentTarget.contains(event.relatedTarget)) return;
-        setKeyboardFocus(false);
-        homeIdle?.onActivity();
-      }}>
-      <div ref={glassRef} className="hg-glass" data-dragging={dragState.active ? "true" : undefined}
-        style={{ "--tab-count": Math.max(1, items.length) } as CSSProperties}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={(e) => finishDrag(e, false)}
-        onPointerCancel={(e) => finishDrag(e, true)}
-        onClickCapture={onClickCapture}>
+  const swipeMoving = swipe.visual.phase !== "idle";
+  const glassCollapsed = effectiveShrunk || searchMorph;
+  const dockPlaceholder = dockState.placeholder || tr("common.search");
+  const navStyle: CSSProperties | undefined = homeIdle
+    ? { "--idle-controls-opacity": homeIdle.fadeOpacity } as CSSProperties
+    : undefined;
+
+  const glassElement = (
+    <div ref={glassRef} className="hg-glass" data-dragging={dragState.active ? "true" : undefined}
+      data-swiping={swipeMoving ? "true" : undefined}
+      aria-hidden={glassCollapsed || undefined}
+      inert={glassCollapsed || undefined}
+      style={{ "--tab-count": Math.max(1, items.length) } as CSSProperties}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(e) => finishDrag(e, false)}
+      onPointerCancel={(e) => finishDrag(e, true)}
+      onClickCapture={onClickCapture}>
       <span ref={glowRef} className="ios-nav-glow" aria-hidden="true" />
       <div ref={dropRef} className={`hg-drop${dragState.active ? " is-dragging" : ""}`} aria-hidden="true"><LiquidIndicator /></div>
       <div className="ios-mobile-nav-items">
@@ -501,9 +886,14 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
           const isHome = key === "home";
           return <Button key={key} className="ios-mobile-nav-item"
             data-preview={dragState.active && isHighlighted ? "true" : undefined}
-            data-md3-ripple-for={md3 ? "md3-nav-indicator" : undefined}
             aria-describedby={key === "profile" ? updateDescription : undefined}
             {...(isHome ? homeLongPress.bind : {})}
+            onPointerDown={(event) => {
+              if (isHome) homeLongPress.bind.onPointerDown?.(event);
+              if (event.isPrimary && (event.pointerType !== "mouse" || event.button === 0) && key !== tab) {
+                swipe.prewarmTab(key);
+              }
+            }}
             onClick={(event) => {
               if (isHome && homeLongPress.consumeSuppressedClick(event)) return;
               if (key === "home" && tab === "home") {
@@ -525,8 +915,7 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
               setTab(key);
             }}
             aria-current={tab === key ? "page" : undefined}>
-            <i className="md3-nav-indicator relative inline-flex items-center justify-center not-italic"
-              data-md3-ripple={md3 ? "1" : undefined}>
+            <i className="relative inline-flex items-center justify-center not-italic">
               {key === "profile" ? (
                 <span className="relative inline-flex">
                   <Glyph size={iconSize} />
@@ -536,25 +925,177 @@ const TabBar = memo(function TabBar({ swipe, homeIdle, duoEdge = "bottom", navRa
                 <Glyph size={iconSize} />
               )}
             </i>
-            <span className="md3-nav-label">{label}</span>
+            <span>{label}</span>
           </Button>;
         })}
       </div>
     </div>
-    {searchItem && (
-      <Button className="ios-duo-search-orb" aria-label={searchItem.label} aria-current={tab === "search" ? "page" : undefined}
-        onClick={() => {
-          if (tab === "search") {
-            window.dispatchEvent(new Event("hg:search-reset"));
-            return;
+  );
+
+  const activeItem = items[index] ?? items[0];
+  const ActiveGlyph = activeItem?.Active ?? IHomeF;
+
+  return <nav ref={navRef} className="hg-tabbar ios-mobile-nav" aria-label={tr("app.mainNavigation")} data-over-video={overVideo}
+      data-split-search={splitSearch ? "true" : undefined}
+      data-shrunk={effectiveShrunk ? "true" : undefined}
+      data-search-morph={searchMorph ? "true" : undefined}
+      data-swiping={swipeMoving ? "true" : undefined}
+      data-home-nav-idle={idlePhase || undefined} inert={hidden || undefined} aria-hidden={hidden || undefined}
+      style={navStyle}
+      onPointerDownCapture={homeIdle?.onActivity}
+      onFocusCapture={(event) => {
+        try {
+          if (event.target.matches(":focus-visible")) {
+            setKeyboardFocus(true);
+            if (shrunkRef.current) setShrunk(false);
+          } else {
+            setKeyboardFocus(false);
           }
-          swipe.clearSuppress();
-          setTab("search");
-        }}>
-        <ISearch size={20} />
-      </Button>
-    )}
-  </nav>;
+        } catch { setKeyboardFocus(false); }
+        homeIdle?.onActivity();
+      }}
+      onBlurCapture={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        setKeyboardFocus(false);
+        homeIdle?.onActivity();
+      }}>
+      {splitSearch && splitSearchItem ? (
+        <div className="ios-mobile-dock-track">
+          {glassElement}
+          {!overVideo && activeItem && (
+            <Button
+              type="button"
+              className="ios-mobile-shrunk-orb"
+              aria-label={activeItem.label}
+              aria-hidden={!effectiveShrunk || undefined}
+              tabIndex={effectiveShrunk ? 0 : -1}
+              onClick={() => {
+                triggerHaptic("tick");
+                setShrunk(false);
+              }}
+            >
+              <ActiveGlyph size={21} />
+            </Button>
+          )}
+          {returnTabItem && (
+            <Button
+              type="button"
+              className="ios-mobile-morph-back"
+              aria-label={tr("nav.backToTab", returnTabItem.label)}
+              aria-hidden={!searchMorph || undefined}
+              tabIndex={searchMorph ? 0 : -1}
+              onPointerDown={(event) => {
+                if (event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
+                  swipe.prewarmTab(returnTabItem.key);
+                }
+              }}
+              onClick={() => {
+                triggerHaptic("tick");
+                blurMobileSearchDockInput();
+                swipe.clearSuppress();
+                setTab(returnTabItem.key);
+              }}
+            >
+              <IBack size={20} />
+            </Button>
+          )}
+          <div ref={searchShellRef} className="ios-mobile-search-shell" data-expanded={searchMorph ? "true" : undefined}>
+            <Button
+              type="button"
+              className="ios-mobile-nav-item ios-mobile-search-orb"
+              aria-current={searchMorph ? "page" : undefined}
+              onPointerDown={(event) => {
+                if (!searchMorph && event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
+                  swipe.prewarmTab("search");
+                }
+              }}
+              onClick={() => {
+                if (searchMorph) {
+                  window.dispatchEvent(new Event("hg:search-reset"));
+                  return;
+                }
+                triggerHaptic("tap");
+                setShrunk(false);
+                swipe.clearSuppress();
+                setTab("search");
+              }}
+            >
+              <ISearch size={20} />
+              <span>{splitSearchItem.label}</span>
+            </Button>
+            {searchMorph && (
+              <Form
+                className="ios-mobile-search-morph-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  blurMobileSearchDockInput();
+                  submitMobileSearchDock(dockState.query);
+                }}
+              >
+                <Input
+                  ref={registerMobileSearchDockInput}
+                  aria-label={dockPlaceholder}
+                  placeholder={dockPlaceholder}
+                  value={dockState.query}
+                  enterKeyHint="search"
+                  onChange={(event) => changeMobileSearchDock(event.target.value)}
+                  className="ios-mobile-search-morph-input"
+                />
+                {(dockState.query || dockState.submitted) && (
+                  <Button
+                    type="button"
+                    aria-label={tr("common.clearSearch")}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => clearMobileSearchDock()}
+                    className="ios-icon-button ios-mobile-search-morph-clear"
+                  >
+                    <IClose size={16} />
+                  </Button>
+                )}
+              </Form>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {glassElement}
+          {shrinkEligible && activeItem && (
+            <div className="ios-mobile-shrunk-dock" aria-hidden={!effectiveShrunk || undefined}>
+              <Button
+                type="button"
+                className="ios-mobile-shrunk-orb"
+                aria-label={activeItem.label}
+                tabIndex={effectiveShrunk ? 0 : -1}
+                onClick={() => {
+                  triggerHaptic("tick");
+                  setShrunk(false);
+                }}
+              >
+                <ActiveGlyph size={21} />
+              </Button>
+            </div>
+          )}
+          {duoSearchItem && (
+            <Button className="ios-duo-search-orb" aria-label={duoSearchItem.label} aria-current={tab === "search" ? "page" : undefined}
+              onPointerDown={(event) => {
+                if (tab !== "search" && event.isPrimary && (event.pointerType !== "mouse" || event.button === 0)) {
+                  swipe.prewarmTab("search");
+                }
+              }}
+              onClick={() => {
+                if (tab === "search") {
+                  window.dispatchEvent(new Event("hg:search-reset"));
+                  return;
+                }
+                swipe.clearSuppress();
+                setTab("search");
+              }}>
+              <ISearch size={20} />
+            </Button>
+          )}
+        </>
+      )}
+    </nav>;
 });
 
 /* ============ 堆栈页面 ============ */
@@ -572,8 +1113,8 @@ const StackPage = memo(function StackPage(props: Parameters<typeof StackPageCont
   );
 });
 
-function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }: {
-  page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; overlayOpen: boolean;
+function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen, isRootPage = false }: {
+  page: Page; onBack: () => void; wide: boolean; top: boolean; bottomInset: number; overlayOpen: boolean; isRootPage?: boolean;
 }) {
   const { capabilities, accountFeatures } = useSourceState();
   const unsupported = <Empty icon={<IGrid size={26} />} title={tr("app.currentSourceDoesNotSupportThis")} action={tr("common.back")} onAction={onBack} />;
@@ -587,7 +1128,11 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
   if (page.kind === "channel") return <ChannelPage cate={page.cate} name={page.name} onBack={onBack} wide={wide} />;
   if (page.kind === "ranks") return capabilities.catalog.rankings
     ? <RankPage active={top && !overlayOpen} onBack={onBack} wide={wide} /> : unsupported;
-  if (page.kind === "settings") return <SettingsPage onBack={onBack} wide={wide} initialSection={page.section} />;
+  if (page.kind === "settings") {
+    // An already downloaded chunk still suspends on the first React.lazy render.
+    const SettingsPage = WarmSettingsPage ?? LazySettingsPage;
+    return <SettingsPage onBack={isRootPage ? undefined : onBack} wide={wide} initialSection={page.section} />;
+  }
   if (page.kind === "posts") return capabilities.posts ? <PostsPage onBack={onBack} wide={wide} /> : unsupported;
   if (page.kind === "post") return capabilities.posts ? <PostDetail id={page.id} onBack={onBack} active={top && !overlayOpen} /> : unsupported;
   if (page.kind === "topics") return capabilities.catalog.topics ? <TopicsPage onBack={onBack} wide={wide} /> : unsupported;
@@ -602,28 +1147,54 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen }:
 
 /** Hide covered pages from the compositor while keeping React state and scroll offsets intact. */
 function LayerBox({
-  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, children,
+  hidden, inert, ariaHidden, className, enterClass, style, swipeBack, revealOnUncover = false, revealPreviousOnEnter = true, backgroundBucket = false, tabTransitioning = false, onExited, children,
 }: {
   hidden: boolean;
   inert: boolean;
   ariaHidden: boolean;
   className: string;
   enterClass?: string;
+  onExited?: () => void;
   style?: CSSProperties;
   swipeBack?: { enabled: boolean; onBack: () => void };
+  revealOnUncover?: boolean;
+  revealPreviousOnEnter?: boolean;
+  backgroundBucket?: boolean;
+  tabTransitioning?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEdgeSwipeBack(ref, !!swipeBack?.enabled && !hidden, swipeBack?.onBack);
-  const scrollOffsetsRef = useRef<Map<HTMLElement, number>>(new Map());
+  const scrollOffsetsRef = useRef<Map<HTMLElement, { top: number; left: number }>>(new Map());
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
-  const [entered, setEntered] = useState(() => !enterClass || hidden);
+  const [entered, setEntered] = useState(() => !enterClass || hidden ||
+    (enterClass === "hg-settings-enter" && prefersReducedMotion()));
+  const [revealState, setRevealState] = useState<{ hidden: boolean; backgroundBucket: boolean; active: boolean }>(() => ({
+    hidden,
+    backgroundBucket,
+    active: false,
+  }));
+  let revealing = revealState.active;
+  if (revealState.hidden !== hidden || revealState.backgroundBucket !== backgroundBucket) {
+    const returnedFromBackgroundBucket = revealState.backgroundBucket && !backgroundBucket;
+    const shouldReveal = !hidden && !returnedFromBackgroundBucket && revealOnUncover && !wasRecentEdgeSwipeBack() && !prefersReducedMotion();
+    revealing = shouldReveal;
+    setRevealState({ hidden, backgroundBucket, active: shouldReveal });
+  }
   const [hasPip, setHasPip] = useState(false);
 
   useEffect(() => {
     if (hidden) setEntered(true);
   }, [hidden]);
+
+  useEffect(() => {
+    if (!revealing) return undefined;
+    const timer = window.setTimeout(() => {
+      setRevealState((curr) => (curr.active ? { ...curr, active: false } : curr));
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [revealing]);
 
   useEffect(() => {
     if (hidden || entered || !enterClass) return undefined;
@@ -632,6 +1203,30 @@ function LayerBox({
     return () => window.clearTimeout(timer);
   }, [hidden, entered, enterClass]);
 
+  const entering = !hidden && !onExited && !entered && !!enterClass;
+  useLayoutEffect(() => {
+    if (!onExited) return;
+    // A back press during push must not jump to the pop keyframe at full width.
+    if (!entered) {
+      onExited();
+      return;
+    }
+    const timer = window.setTimeout(onExited, 300);
+    return () => window.clearTimeout(timer);
+  }, [entered, onExited]);
+
+  useLayoutEffect(() => {
+    if (!entering || !revealPreviousOnEnter) return undefined;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return undefined;
+    const prev = findPreviousStackLayer(ref.current);
+    if (!prev || !prev.classList.contains("ios-layer-hidden")) return undefined;
+    prev.setAttribute("data-edge-reveal", "");
+    return () => {
+      prev.removeAttribute("data-edge-reveal");
+    };
+  }, [entering, revealPreviousOnEnter]);
+
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
@@ -639,7 +1234,7 @@ function LayerBox({
       if (hiddenRef.current) return;
       const target = e.target;
       if (target instanceof HTMLElement && root.contains(target)) {
-        scrollOffsetsRef.current.set(target, target.scrollTop);
+        scrollOffsetsRef.current.set(target, { top: target.scrollTop, left: target.scrollLeft });
       }
     };
     let activeWkVideo: HTMLVideoElement | null = null;
@@ -670,16 +1265,16 @@ function LayerBox({
     if (hidden) return;
     const saved = scrollOffsetsRef.current;
     if (!saved.size) return;
-    for (const [el, top] of Array.from(saved.entries())) {
+    for (const [el, offset] of Array.from(saved.entries())) {
       if (!el.isConnected) {
         saved.delete(el);
         continue;
       }
-      if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+      if (Math.abs(el.scrollTop - offset.top) > 1) el.scrollTop = offset.top;
+      if (Math.abs(el.scrollLeft - offset.left) > 1) el.scrollLeft = offset.left;
     }
   }, [hidden]);
 
-  const entering = !hidden && !entered && !!enterClass;
   const baseStyle: CSSProperties | undefined = entering
     ? { ...style, borderLeft: "1px solid var(--ios-edge)" }
     : style;
@@ -688,17 +1283,97 @@ function LayerBox({
     : baseStyle;
   const boxClass = hidden
     ? (hasPip ? `${className} pointer-events-none` : `${className} ios-layer-hidden`)
-    : `${className}${entering ? ` ${enterClass}` : ""}`;
+    : `${className}${entering ? ` ${enterClass}` : ""}${revealing && !entering ? " ios-layer-reveal" : ""}`;
 
   return (
-    <PageCoveredContext.Provider value={hidden}>
-      <div ref={ref} inert={inert} aria-hidden={ariaHidden} className={boxClass} style={boxStyle}
-        onAnimationEnd={entering ? (e) => { if (e.target === ref.current) setEntered(true); } : undefined}>
-        {children}
+    <PageCoveredContext.Provider value={hidden || !!onExited}>
+      <div ref={ref} inert={inert} aria-hidden={ariaHidden}
+        data-nav-inactive={backgroundBucket ? "" : undefined}
+        data-tab-transitioning={tabTransitioning ? "true" : undefined}
+        className={boxClass} style={boxStyle}
+        onAnimationEnd={(e) => {
+          if (e.target !== ref.current) return;
+          if (onExited) { onExited(); return; }
+          if (entering) setEntered(true);
+          if (revealing) setRevealState((curr) => (curr.active ? { ...curr, active: false } : curr));
+        }}>
+        <PageEnteringContext.Provider value={entering && enterClass === "hg-settings-enter"}>
+          {children}
+        </PageEnteringContext.Provider>
       </div>
     </PageCoveredContext.Provider>
   );
 }
+
+function prefersReducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
+// pop() stays synchronous for every back path. Only the outgoing visual layer
+// survives, under the same React key, with input, accessibility and work disabled.
+const MobilePageStack = memo(function MobilePageStack({ navStacks, activeBucket, pop, wide, overlayOpen, fs, profileScope }: {
+  navStacks: Record<NavBucket, Page[]>;
+  activeBucket: NavBucket;
+  pop: () => void;
+  wide: boolean;
+  overlayOpen: boolean;
+  fs: boolean;
+  profileScope: string | null;
+}) {
+  const stack = navStacks[activeBucket];
+  const root = stack[0];
+  const settings = profileScope && root?.kind === "settings" && !root.section ? root : null;
+  const [held, setHeld] = useState<{ page: Page; scope: string } | null>(null);
+  const exiting = held && stack.length === 0 && held.scope === profileScope && !overlayOpen
+    && !fs && !wasRecentEdgeSwipeBack() && !prefersReducedMotion() ? held.page : null;
+  // Derive the retained key before reconciliation, never remount a popped page.
+  if (settings && profileScope && stack.length === 1) {
+    if (held?.page !== settings || held.scope !== profileScope) setHeld({ page: settings, scope: profileScope });
+  } else if (held && !exiting) {
+    setHeld(null);
+  }
+  const finish = useCallback(() => {
+    setHeld(value => value?.page === exiting ? null : value);
+  }, [exiting]);
+  const pages: ReactNode[] = [];
+  for (const bucket of NAV_BUCKETS) {
+    if (bucket !== activeBucket) {
+      for (const p of navStacks[bucket]) {
+        pages.push(
+          <LayerBox key={p.key} hidden inert ariaHidden backgroundBucket revealOnUncover={false} revealPreviousOnEnter={false}
+            className="absolute inset-0 bg-bg isolate" style={{ zIndex: 20 }}>
+            <StackPage page={p} onBack={pop} wide={wide} top={false} bottomInset={0} overlayOpen={overlayOpen} />
+          </LayerBox>,
+        );
+      }
+      continue;
+    }
+    const layers = exiting ? [exiting] : stack;
+    layers.forEach((p, i) => {
+      const top = i === layers.length - 1;
+      const interactive = top && !exiting;
+      const enterClass = p === settings ? "hg-settings-enter"
+        : (platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in";
+      pages.push(
+        <LayerBox key={p.key} hidden={!top} inert={!interactive} ariaHidden={!interactive || overlayOpen}
+          revealOnUncover={p.kind !== "feed"}
+          className={`absolute inset-0 bg-bg isolate${exiting ? " hg-settings-exit" : ""}`}
+          enterClass={enterClass}
+          onExited={exiting ? finish : undefined}
+          style={{ zIndex: exiting ? 60 : 30 + i }}
+          swipeBack={p.kind === "feed" ? undefined : { enabled: interactive && !overlayOpen && !fs, onBack: pop }}>
+          <StackPage page={p} onBack={pop} wide={wide} top={interactive} bottomInset={0} overlayOpen={overlayOpen} />
+        </LayerBox>,
+      );
+    });
+  }
+  // Swallow repeat taps while the inert page is still covering Profile and its tab bar.
+  if (exiting) pages.push(
+    <div key="settings-pop-shield" aria-hidden="true" data-tab-swipe-ignore=""
+      className="absolute inset-0 touch-none" style={{ zIndex: 59 }} />,
+  );
+  return pages;
+});
 
 const HomeTabPane = memo(function HomeTabPane({ sourceScope, active, bottomInset, onHome }: {
   sourceScope: string;
@@ -725,9 +1400,10 @@ const SearchTabPane = memo(function SearchTabPane({ sourceScope, active, wide, o
   onHome?: () => void;
 }) {
   const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  const [SearchPage] = useState(() => WarmSearch ?? LazySearch);
   return (
     <ErrorBoundary name="tab:search" edition="standard" resetKeys={resetKeys} onHome={onHome}>
-      <Suspense fallback={<PageLoading />}><Search key={sourceScope} active={active} wide={wide} /></Suspense>
+      <Suspense fallback={<PageLoading />}><SearchPage key={sourceScope} active={active} wide={wide} /></Suspense>
     </ErrorBoundary>
   );
 });
@@ -741,9 +1417,10 @@ const CategoryTabPane = memo(function CategoryTabPane({ sourceScope, active, wid
   onHome?: () => void;
 }) {
   const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  const [CategoryPage] = useState(() => WarmCategory ?? LazyCategory);
   return (
     <ErrorBoundary name="tab:category" edition="standard" resetKeys={resetKeys} onHome={onHome}>
-      <Suspense fallback={<PageLoading />}><Category key={sourceScope} wide={wide} active={active} /></Suspense>
+      <Suspense fallback={<PageLoading />}><CategoryPage key={sourceScope} wide={wide} active={active} /></Suspense>
     </ErrorBoundary>
   );
 });
@@ -757,9 +1434,10 @@ const ProfileTabPane = memo(function ProfileTabPane({ sourceScope, active, wide,
   onHome?: () => void;
 }) {
   const resetKeys = useMemo(() => [sourceScope], [sourceScope]);
+  const [ProfilePage] = useState(() => WarmProfile ?? LazyProfile);
   return (
     <ErrorBoundary name="tab:profile" edition="standard" resetKeys={resetKeys} onHome={onHome}>
-      <Suspense fallback={<PageLoading />}><Profile key={sourceScope} wide={wide} active={active} /></Suspense>
+      <Suspense fallback={<PageLoading />}><ProfilePage key={sourceScope} wide={wide} active={active} /></Suspense>
     </ErrorBoundary>
   );
 });
@@ -791,17 +1469,12 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
     if (pageActive && availableTabs.includes(tab)) nextTabs.add(tab);
     visited = nextTabs;
     setVisitedState({ scope: sourceScope, tabs: nextTabs });
+  } else if (pageActive && availableTabs.includes(tab) && !visited.has(tab)) {
+    const nextTabs = new Set(visited);
+    nextTabs.add(tab);
+    visited = nextTabs;
+    setVisitedState({ scope: sourceScope, tabs: nextTabs });
   }
-  useEffect(() => {
-    if (pageActive && availableTabs.includes(tab)) {
-      setVisitedState((previous) => {
-        if (previous.scope === sourceScope && previous.tabs.has(tab)) return previous;
-        const nextTabs = previous.scope === sourceScope ? new Set(previous.tabs) : new Set<Tab>();
-        nextTabs.add(tab);
-        return { scope: sourceScope, tabs: nextTabs };
-      });
-    }
-  }, [sourceScope, tab, pageActive, availableTabs]);
   const swipeVisual = swipe?.visual ?? IDLE_TAB_SWIPE;
   const swiping = !covered && swipeVisual.phase !== "idle";
   const swipeRef = useRef(swipe);
@@ -818,8 +1491,69 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   // Managed via refs + useLayoutEffect to avoid render-time setState double-renders
   // and skip React re-renders when hibernating warm panes after 4s.
   const warmTabsRef = useRef<Set<Tab>>(new Set());
+  const hibernatedTabsRef = useRef<Set<Tab>>(new Set());
+  const prewarmTimersRef = useRef<Map<Tab, number>>(new Map());
   const prevWarmTabRef = useRef<Tab>(tab);
   const prevWarmScopeRef = useRef(sourceScope);
+  const [animState, setAnimState] = useState<{
+    tab: Tab;
+    scope: string;
+    transition: {
+      entering: Tab;
+      exiting: Tab | null;
+      dir: "forward" | "backward";
+      seq: number;
+    } | null;
+  }>(() => ({ tab, scope: sourceScope, transition: null }));
+
+  let tabTransition = animState.transition;
+  if (animState.tab !== tab || animState.scope !== sourceScope) {
+    let nextTransition: typeof tabTransition = null;
+    if (
+      !covered
+      && pageActive
+      && !swiping
+      && animState.scope === sourceScope
+      && swipeVisual.suppressAnimTab !== tab
+      && !prefersReducedMotion()
+    ) {
+      const prevIdx = availableTabs.indexOf(animState.tab);
+      const nextIdx = availableTabs.indexOf(tab);
+      const dir: "forward" | "backward" = prevIdx >= 0 && nextIdx >= 0 && nextIdx < prevIdx ? "backward" : "forward";
+      const exiting = animState.tab !== "home" && availableTabs.includes(animState.tab) ? animState.tab : null;
+      nextTransition = {
+        entering: tab,
+        exiting,
+        dir,
+        seq: (animState.transition?.seq ?? 0) + 1,
+      };
+    }
+    tabTransition = nextTransition;
+    setAnimState({ tab, scope: sourceScope, transition: nextTransition });
+  } else if ((covered || !pageActive || swiping) && animState.transition !== null) {
+    tabTransition = null;
+    setAnimState((curr) => (curr.transition ? { ...curr, transition: null } : curr));
+  }
+  const tabTransitionRef = useRef(tabTransition);
+  tabTransitionRef.current = tabTransition;
+
+  const activeTransitionSeq = tabTransition?.seq ?? 0;
+  useEffect(() => {
+    if (!activeTransitionSeq) return undefined;
+    const timer = window.setTimeout(() => {
+      setAnimState((curr) => (curr.transition?.seq === activeTransitionSeq ? { ...curr, transition: null } : curr));
+    }, TAB_TRANSITION_MS + 30);
+    return () => window.clearTimeout(timer);
+  }, [activeTransitionSeq]);
+
+  const handlePaneAnimationEnd = useCallback((key: Tab, e: ReactAnimationEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const curr = tabTransitionRef.current;
+    if (curr && curr.entering === key) {
+      const seq = curr.seq;
+      setAnimState((state) => (state.transition?.seq === seq ? { ...state, transition: null } : state));
+    }
+  }, []);
 
   let effectiveWarmTabs: ReadonlySet<Tab> = EMPTY_WARM_TABS;
   if (!covered && pageActive && prevWarmScopeRef.current === sourceScope) {
@@ -863,18 +1597,32 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
     }
 
     const hibernate = () => {
+      for (const [preKey, preTimer] of prewarmTimersRef.current) {
+        window.clearTimeout(preTimer);
+        prewarmTimersRef.current.delete(preKey);
+        if (preKey !== tab && !warmTabsRef.current.has(preKey)) {
+          const preEl = localPaneElsRef.current[preKey];
+          if (preEl && !preEl.classList.contains("ios-tab-pane-hidden")) {
+            preEl.classList.remove("ios-tab-pane-warm", "ios-tab-pane-exiting", "ios-tab-active", "bg-black", "bg-bg", "overflow-hidden");
+            preEl.classList.add("ios-tab-pane-hidden");
+            preEl.inert = true;
+            hibernatedTabsRef.current.add(preKey);
+          }
+        }
+      }
       const current = warmTabsRef.current;
       if (!current.size) return;
       const toHide = Array.from(current);
       current.clear();
       const inSwipe = swipingRef.current ? swipeVisibleTabsRef.current : [];
       for (const key of toHide) {
-        if (key === tab || inSwipe.includes(key)) continue;
+        if (key === tab || inSwipe.includes(key) || key === tabTransitionRef.current?.exiting) continue;
         const el = localPaneElsRef.current[key];
         if (!el) continue;
-        el.classList.remove("ios-tab-pane-warm", "ios-tab-active", "bg-black", "bg-bg", "overflow-hidden");
+        el.classList.remove("ios-tab-pane-warm", "ios-tab-pane-exiting", "ios-tab-active", "bg-black", "bg-bg", "overflow-hidden");
         el.classList.add("ios-tab-pane-hidden");
         el.inert = true;
+        hibernatedTabsRef.current.add(key);
       }
     };
 
@@ -898,20 +1646,130 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
     };
   }, [tab, covered, pageActive, sourceScope]);
 
+  const paneScrollOffsetsRef = useRef<Partial<Record<Tab, Map<HTMLElement, { top: number; left: number }>>>>({});
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
+
+  const restoreSavedScrollOffsets = useCallback((key: Tab) => {
+    if (key === "home") return;
+    const saved = paneScrollOffsetsRef.current[key];
+    if (!saved?.size) return;
+    for (const [el, offset] of Array.from(saved.entries())) {
+      if (!el.isConnected) {
+        saved.delete(el);
+        continue;
+      }
+      if (Math.abs(el.scrollTop - offset.top) > 1) el.scrollTop = offset.top;
+      if (Math.abs(el.scrollLeft - offset.left) > 1) el.scrollLeft = offset.left;
+    }
+  }, []);
+
+  // Pre-thaw a hibernated target pane on pointerdown so off-screen layout/paint finishes
+  // during the ~80ms press window before click starts the 210ms tab transition.
+  useLayoutEffect(() => {
+    const currentSwipe = swipeRef.current;
+    if (!currentSwipe) return undefined;
+    const prewarm = (key: Tab) => {
+      if (coveredRef.current || swipingRef.current || tabRef.current === key || isNativePipActive()) return;
+      const el = localPaneElsRef.current[key];
+      if (!el || el.childElementCount === 0 || !el.classList.contains("ios-tab-pane-hidden")) return;
+      const bgClass = key === "home" ? "bg-black" : "bg-bg";
+      el.classList.remove("ios-tab-pane-hidden");
+      el.classList.add(bgClass, "overflow-hidden", "ios-tab-pane-warm");
+      el.inert = true;
+      if (hibernatedTabsRef.current.delete(key)) {
+        restoreSavedScrollOffsets(key);
+      }
+      const prevTimer = prewarmTimersRef.current.get(key);
+      if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        prewarmTimersRef.current.delete(key);
+        const inSwipe = swipingRef.current ? swipeVisibleTabsRef.current : [];
+        if (
+          tabRef.current === key
+          || warmTabsRef.current.has(key)
+          || inSwipe.includes(key)
+          || tabTransitionRef.current?.exiting === key
+        ) {
+          return;
+        }
+        const node = localPaneElsRef.current[key];
+        if (!node || !node.classList.contains("ios-tab-pane-warm")) return;
+        node.classList.remove("ios-tab-pane-warm", "bg-black", "bg-bg", "overflow-hidden");
+        node.classList.add("ios-tab-pane-hidden");
+        node.inert = true;
+        hibernatedTabsRef.current.add(key);
+      }, TAB_PREWARM_TTL_MS);
+      prewarmTimersRef.current.set(key, timer);
+    };
+    currentSwipe.prewarmTabRef.current = prewarm;
+    return () => {
+      if (currentSwipe.prewarmTabRef.current === prewarm) {
+        currentSwipe.prewarmTabRef.current = null;
+      }
+      for (const timer of prewarmTimersRef.current.values()) window.clearTimeout(timer);
+      prewarmTimersRef.current.clear();
+    };
+  }, [restoreSavedScrollOffsets]);
+
+  useEffect(() => {
+    const cleanups: (() => void)[] = [];
+    for (const key of ["search", "category", "profile"] as const) {
+      const pane = localPaneElsRef.current[key];
+      if (!pane) continue;
+      const onScroll = (e: Event) => {
+        if (coveredRef.current || tabRef.current !== key) return;
+        const target = e.target;
+        if (!(target instanceof HTMLElement) || !pane.contains(target)) return;
+        let map = paneScrollOffsetsRef.current[key];
+        if (!map) {
+          map = new Map();
+          paneScrollOffsetsRef.current[key] = map;
+        }
+        map.set(target, { top: target.scrollTop, left: target.scrollLeft });
+      };
+      pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      cleanups.push(() => pane.removeEventListener("scroll", onScroll, true));
+    }
+    return () => { cleanups.forEach((fn) => fn()); };
+  }, [sourceScope]);
+
+  const wasCoveredRef = useRef(covered);
+
   // Reconcile DOM inert directly after imperative hibernate() mutations so returning
   // to a hibernated tab cannot stay stuck inert when Fiber's memoizedProps.inert stayed false.
   useLayoutEffect(() => {
     const inSwipe = swiping ? swipeVisual.visibleTabs : [];
     const panes = localPaneElsRef.current;
+    const activePrewarm = prewarmTimersRef.current.get(tab);
+    if (activePrewarm !== undefined) {
+      window.clearTimeout(activePrewarm);
+      prewarmTimersRef.current.delete(tab);
+    }
+    if (covered) {
+      for (const timer of prewarmTimersRef.current.values()) window.clearTimeout(timer);
+      prewarmTimersRef.current.clear();
+    }
     for (const key of ["home", "search", "category", "profile"] as const) {
       const el = panes[key];
       if (!el) continue;
       const shouldBeInert = covered || (tab !== key && !warmTabsRef.current.has(key) && !inSwipe.includes(key));
       if (el.inert !== shouldBeInert) el.inert = shouldBeInert;
+      if (el.classList.contains("ios-tab-pane-hidden")) {
+        hibernatedTabsRef.current.add(key);
+      }
     }
-  }, [tab, covered, pageActive, sourceScope, swiping, swipeVisual.visibleTabs]);
+    const returnedFromCover = wasCoveredRef.current && !covered;
+    if (!covered && tab !== "home") {
+      const wasHibernated = hibernatedTabsRef.current.delete(tab);
+      if (wasHibernated || returnedFromCover) {
+        restoreSavedScrollOffsets(tab);
+      }
+    }
+  }, [tab, covered, pageActive, sourceScope, swiping, swipeVisual.visibleTabs, restoreSavedScrollOffsets]);
 
-  const wasCoveredRef = useRef(covered);
   const [restoredTab, setRestoredTab] = useState<Tab | null>(null);
   useLayoutEffect(() => {
     const returnedFromCover = wasCoveredRef.current && !covered;
@@ -926,9 +1784,9 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   useLayoutEffect(() => {
     const currentSwipe = swipeRef.current;
     if (!currentSwipe) return;
-    const { phase, visibleTabs, targetIndex, fromPos, targetTab } = swipeVisual;
+    const { phase, dragTabs, visibleTabs, targetIndex, fromPos, targetTab } = swipeVisual;
     const panes = currentSwipe.panesRef.current;
-    const tabs = availableTabsRef.current;
+    const tabs = dragTabs.length ? dragTabs : availableTabsRef.current;
     if (covered || phase === "idle") {
       for (const el of Object.values(panes)) {
         if (!el) continue;
@@ -937,14 +1795,16 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
       }
       return;
     }
+    const maxIndex = Math.max(0, tabs.length - 1);
     const positionAll = (pos: number, transition: string) => {
+      const clampedPos = clampTabDragPos(pos, maxIndex);
       for (const key of visibleTabs) {
         const el = panes[key];
         if (!el) continue;
         const idx = tabs.indexOf(key);
         if (idx < 0) continue;
         el.style.transition = transition;
-        el.style.transform = `translate3d(${(idx - pos) * 100}%, 0, 0)`;
+        el.style.transform = `translate3d(${(idx - clampedPos) * 100}%, 0, 0)`;
       }
     };
     if (phase === "dragging") {
@@ -976,17 +1836,20 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
   }), []);
 
   const inSwipeView = (key: Tab) => swiping && swipeVisual.visibleTabs.includes(key);
-  const isWarmPane = (key: Tab) => !covered && tab !== key && !inSwipeView(key) && effectiveWarmTabs.has(key);
+  const isExitingPane = (key: Tab) => !covered && !swiping && tabTransition?.exiting === key && tab !== key;
+  const isWarmPane = (key: Tab) => !covered && tab !== key && !inSwipeView(key) && !isExitingPane(key) && effectiveWarmTabs.has(key);
   const mounted = (key: Tab) => availableTabs.includes(key)
-    && (visited.has(key) || (pageActive && tab === key) || inSwipeView(key));
+    && (visited.has(key) || (pageActive && tab === key) || inSwipeView(key) || isExitingPane(key));
   const paneClass = (key: Tab) => {
     const isActivePane = tab === key;
     const isSwipeVisible = inSwipeView(key);
+    const exiting = isExitingPane(key);
     const warm = isWarmPane(key);
-    if (!isActivePane && !isSwipeVisible && !warm) return "absolute inset-0 ios-tab-pane-hidden";
+    if (!isActivePane && !isSwipeVisible && !exiting && !warm) return "absolute inset-0 ios-tab-pane-hidden";
     const bgClass = key === "home" ? "bg-black overflow-hidden" : "bg-bg overflow-hidden";
     const activeClass = key === "home" ? "" : "ios-tab-active";
-    if (warm) return `absolute inset-0 ${activeClass} ${bgClass} ios-tab-pane-warm`.trim();
+    if (exiting) return `absolute inset-0 ${bgClass} ios-tab-pane-exiting pointer-events-none`.trim();
+    if (warm) return `absolute inset-0 ${bgClass} ios-tab-pane-warm`.trim();
     const suppressAnim = swipeVisual.suppressAnimTab === key || restoredTab === key || (wasCoveredRef.current && !covered);
     const swipeClass = swiping
       ? "ios-tab-pane-swiping"
@@ -996,14 +1859,24 @@ const MainTabs = memo(function MainTabs({ wide, pageActive, covered, bottomInset
     const pointerClass = swiping || !isActivePane ? "pointer-events-none" : "";
     return `absolute inset-0 ${activeClass} ${bgClass} ${swipeClass} ${pointerClass}`.trim();
   };
+  const paneEnterAttr = (key: Tab): "forward" | "backward" | "fade" | undefined => {
+    if (swiping || covered || tabTransition?.entering !== key) return undefined;
+    const suppressAnim = swipeVisual.suppressAnimTab === key || restoredTab === key || (wasCoveredRef.current && !covered);
+    if (suppressAnim) return undefined;
+    return key === "home" ? "fade" : tabTransition.dir;
+  };
+  const paneExitAttr = (key: Tab): "forward" | "backward" | undefined => {
+    if (!isExitingPane(key) || !tabTransition) return undefined;
+    return tabTransition.dir;
+  };
   // First visits mount on demand; subsequent switches preserve queries, scroll and playback state.
   // DialogFrame's syncBackground() owns modal inertness so portals inside fullscreenElement never inherit ancestor inert.
   return (
-    <LayerBox hidden={covered} inert={covered} ariaHidden={covered} className="absolute inset-0">
-      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} className={paneClass("home")} inert={covered || (tab !== "home" && !isWarmPane("home"))} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || (tab !== "search" && !isWarmPane("search"))} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || (tab !== "category" && !isWarmPane("category"))} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
-      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || (tab !== "profile" && !isWarmPane("profile"))} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
+    <LayerBox hidden={covered} inert={covered} ariaHidden={covered} revealOnUncover={tab !== "home"} tabTransitioning={Boolean(tabTransition)} className="absolute inset-0">
+      <div ref={paneRefs.home} data-tab-pane="home" data-visited={visited.has("home") ? "true" : undefined} data-tab-enter={paneEnterAttr("home")} data-tab-exit={paneExitAttr("home")} onAnimationEnd={(e) => handlePaneAnimationEnd("home", e)} className={paneClass("home")} inert={covered || (tab !== "home" && !isWarmPane("home"))} aria-hidden={!pageActive || tab !== "home"}>{mounted("home") && <HomeTabPane sourceScope={sourceScope} active={pageActive && tab === "home" && !swiping} bottomInset={bottomInset} locale={locale} onHome={defaultTab !== "home" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.search} data-tab-pane="search" data-visited={visited.has("search") ? "true" : undefined} data-tab-enter={paneEnterAttr("search")} data-tab-exit={paneExitAttr("search")} onAnimationEnd={(e) => handlePaneAnimationEnd("search", e)} className={`${paneClass("search")} duo-page-safe-pad`} inert={covered || (tab !== "search" && !isWarmPane("search"))} aria-hidden={!pageActive || tab !== "search"}>{mounted("search") && <SearchTabPane sourceScope={sourceScope} active={pageActive && tab === "search" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "search" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.category} data-tab-pane="category" data-visited={visited.has("category") ? "true" : undefined} data-tab-enter={paneEnterAttr("category")} data-tab-exit={paneExitAttr("category")} onAnimationEnd={(e) => handlePaneAnimationEnd("category", e)} className={`${paneClass("category")} duo-page-safe-pad`} inert={covered || (tab !== "category" && !isWarmPane("category"))} aria-hidden={!pageActive || tab !== "category"}>{mounted("category") && <CategoryTabPane sourceScope={sourceScope} active={pageActive && tab === "category" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "category" ? goDefaultTab : undefined} />}</div>
+      <div ref={paneRefs.profile} data-tab-pane="profile" data-visited={visited.has("profile") ? "true" : undefined} data-tab-enter={paneEnterAttr("profile")} data-tab-exit={paneExitAttr("profile")} onAnimationEnd={(e) => handlePaneAnimationEnd("profile", e)} className={`${paneClass("profile")} duo-page-safe-pad`} inert={covered || (tab !== "profile" && !isWarmPane("profile"))} aria-hidden={!pageActive || tab !== "profile"}>{mounted("profile") && <ProfileTabPane sourceScope={sourceScope} active={pageActive && tab === "profile" && !swiping} wide={wide} locale={locale} onHome={defaultTab !== "profile" ? goDefaultTab : undefined} />}</div>
     </LayerBox>
   );
 });
@@ -1012,7 +1885,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   sourceOverlayOpen: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { tab, setTab, stack, pop } = useNavigation();
+  const { tab, setTab, stack, navStacks, activeBucket, pop } = useNavigation();
   const { fs, setFs, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
   const { activeSource, capabilities, sourceStateStatus } = useSourceState();
@@ -1023,14 +1896,18 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   const [wide, setWide] = useState(false);
   const [homeNavIdle, setHomeNavIdle] = useState<HomeNavIdle | null>(null);
   const [homeSeatedMounted, setHomeSeatedMounted] = useState(false);
-  const [shortLandscape, setShortLandscape] = useState(false);
+  const shortLandscape = duo.shortLandscape;
   const tabSwipePanesRef = useRef<Partial<Record<Tab, HTMLDivElement | null>>>({});
   const tabSwipePosRef = useRef(0);
+  const tabPrewarmRef = useRef<((key: Tab) => void) | null>(null);
   const [tabSwipeVisual, setTabSwipeVisual] = useState<TabSwipeVisual>(IDLE_TAB_SWIPE);
   const tabSwipeVisualRef = useRef(tabSwipeVisual);
   tabSwipeVisualRef.current = tabSwipeVisual;
 
   const tabSwipeHandlers = useMemo(() => ({
+    prewarmTab(key: Tab) {
+      tabPrewarmRef.current?.(key);
+    },
     startDrag(startIndex: number, tabs: readonly Tab[]) {
       tabSwipePosRef.current = startIndex;
       const startTab = tabs[startIndex];
@@ -1041,6 +1918,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
       if (startIndex + 1 < tabs.length && tabs[startIndex + 1]) initialTabs.push(tabs[startIndex + 1]);
       const next: TabSwipeVisual = {
         phase: "dragging",
+        dragTabs: tabs,
         visibleTabs: initialTabs,
         targetTab: null,
         targetIndex: startIndex,
@@ -1051,22 +1929,24 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
       setTabSwipeVisual(next);
     },
     moveDrag(pos: number, tabs: readonly Tab[]) {
-      tabSwipePosRef.current = pos;
       const maxIndex = Math.max(0, tabs.length - 1);
-      const low = Math.max(0, Math.min(maxIndex, Math.floor(pos)));
-      const high = Math.max(0, Math.min(maxIndex, Math.ceil(pos)));
+      const clampedPos = clampTabDragPos(pos, maxIndex);
+      tabSwipePosRef.current = clampedPos;
+      const low = Math.max(0, Math.min(maxIndex, Math.floor(clampedPos)));
+      const high = Math.max(0, Math.min(maxIndex, Math.ceil(clampedPos)));
       const needed: Tab[] = low === high ? [tabs[low]] : [tabs[low], tabs[high]];
       const prev = tabSwipeVisualRef.current;
       const visibleTabs = prev.phase === "dragging" && needed.every(k => prev.visibleTabs.includes(k))
         ? prev.visibleTabs
         : needed;
-      if (prev.phase !== "dragging" || !sameTabList(prev.visibleTabs, visibleTabs)) {
+      if (prev.phase !== "dragging" || !sameTabList(prev.visibleTabs, visibleTabs) || !sameTabList(prev.dragTabs, tabs)) {
         const next: TabSwipeVisual = {
           phase: "dragging",
+          dragTabs: tabs,
           visibleTabs,
           targetTab: null,
           targetIndex: low,
-          fromPos: pos,
+          fromPos: clampedPos,
           suppressAnimTab: null,
         };
         tabSwipeVisualRef.current = next;
@@ -1077,7 +1957,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
         if (!el) continue;
         const idx = tabs.indexOf(key);
         if (idx < 0) continue;
-        el.style.transform = `translate3d(${(idx - pos) * 100}%, 0, 0)`;
+        el.style.transform = `translate3d(${(idx - clampedPos) * 100}%, 0, 0)`;
       }
     },
     endDrag(fromPos: number, targetIndex: number, tabs: readonly Tab[]) {
@@ -1096,6 +1976,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
       const visibleSet = new Set<Tab>([tabs[low], tabs[high], targetTab]);
       const next: TabSwipeVisual = {
         phase: "settling",
+        dragTabs: tabs,
         visibleTabs: [...visibleSet],
         targetTab,
         targetIndex,
@@ -1129,6 +2010,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
     visual: tabSwipeVisual,
     panesRef: tabSwipePanesRef,
     posRef: tabSwipePosRef,
+    prewarmTabRef: tabPrewarmRef,
     ...tabSwipeHandlers,
   }), [tabSwipeVisual, tabSwipeHandlers]);
 
@@ -1139,36 +2021,38 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
     }
   }, [stack.length, fs, clean, locked]);
 
-  const splitModeRef = useRef(duo.splitMode);
-  splitModeRef.current = duo.splitMode;
   useLayoutEffect(() => {
     const el = mainRef.current;
     if (!el) return;
     const sync = () => {
       setWide(el.clientWidth >= 600);
-      setShortLandscape(el.clientWidth > el.clientHeight && el.clientHeight <= 520 && splitModeRef.current === "none");
     };
     const ro = new ResizeObserver(sync);
     ro.observe(el);
     sync();
     return () => ro.disconnect();
-  }, [duo.splitMode]);
+  }, []);
 
   /* 全局键盘 */
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
-        if (e.key === "Escape") t.blur();
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) {
+        if (e.key === "Escape" && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) t.blur();
         return;
       }
       if (loginOpen) { if (e.key === "Escape") setLoginOpen(false); return; }
       if (e.key === "Escape") { if (runBack()) return; if (sourceOverlayOpen) { closeQuickOverlay(); return; } if (fs) { setFs(false); return; } if (getFullscreenElement()) { void exitDocumentFullscreen().catch(() => {}); return; } if (stack.length) pop(); return; }
-      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
-      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search"); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
+      if (sourceOverlayOpen || t?.closest?.('[role="dialog"], [role="menu"]')) return;
+      if (stack.length > 0) return;
+      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search", "root"); return; }
       if (["1", "2", "3", "4"].includes(e.key) && !e.repeat) {
         const next = availableTabs[Number(e.key) - 1];
-        if (next) setTab(next);
+        if (next) {
+          e.preventDefault();
+          setTab(next);
+        }
       }
     };
     window.addEventListener("keydown", fn);
@@ -1178,18 +2062,12 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
   const duoSideNav = duo.active && duo.barEdge !== "bottom";
   const hideSeatedTabBar = (duo.pose === "inner-seated" || duo.splitMode === "seated") && tab === "home" && homeSeatedMounted;
-  const md3 = useAndroidMd3Enabled();
-  const androidNavRail = md3
-    && (duo.sizeClass === "medium" || duo.sizeClass === "expanded")
-    && duo.splitMode !== "seated"
-    && duo.pose !== "inner-seated"
-    && !duoSideNav;
   const showTabBar = !fs && !clean && !locked && stack.length === 0 && !hideSeatedTabBar;
-  const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar || androidNavRail ? 0 : (shortLandscape ? 56 : 78);
-  /* 栈页（从搜索/分类/我的进入的播放页、图文页）没有底栏，
-     底部只让出安全区。之前多留了 20px，视频底边会露出一条
-     「底栏」似的窄缝（底部的压暗渐变到不了屏幕最底）。 */
-  const stackInset = 0;
+  const bottomInset = fs || clean || locked || duoSideNav || hideSeatedTabBar ? 0 : (shortLandscape ? 56 : 78);
+  const profileScope = activeBucket === "profile" && activeSource
+    ? `${activeSource.id}@${activeSource.version}@${activeSource.installedAt}` : null;
+  useWarmRootTabs(pageActive && sourceStateStatus !== "loading", availableTabs);
+  useWarmSettings(!!profileScope && pageActive);
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
   const showMobileSourceStrip =
     !capabilities.home && !capabilities.search && !fs && !clean && !locked && stack.length === 0
@@ -1212,8 +2090,7 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
           </div>
         )}
         <div
-          className="md3-rail-shell relative flex-1 min-h-0 overflow-hidden"
-          data-md3-rail={androidNavRail && showTabBar ? "true" : undefined}
+          className="relative flex-1 min-h-0 overflow-hidden"
           style={showDemoBanner || showMobileSourceStrip ? ({ "--sat": "0px" } as CSSProperties) : undefined}
         >
           <HomeNavIdleContext.Provider value={setHomeNavIdle}>
@@ -1222,22 +2099,11 @@ const AppBody = memo(function AppBody({ sourceOverlayOpen, onOpenSourceSwitcher 
             </DuoSeatedDeckContext.Provider>
           </HomeNavIdleContext.Provider>
 
-          {stack.map((p, i) => {
-            const top = i === stack.length - 1;
-            const overlayOpen = loginOpen || sourceOverlayOpen;
-            return (
-              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
-                className="absolute inset-0 bg-bg isolate"
-                enterClass={(platform === "android" || platform === "harmony") && p.kind === "feed" ? undefined : "a-page-in"}
-                style={{ zIndex: 30 + i }}
-                swipeBack={p.kind === "feed" ? undefined : { enabled: top && !overlayOpen && !fs, onBack: pop }}>
-                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={stackInset} overlayOpen={overlayOpen} />
-              </LayerBox>
-            );
-          })}
+          <MobilePageStack navStacks={navStacks} activeBucket={activeBucket} pop={pop} wide={wide} profileScope={profileScope}
+            overlayOpen={loginOpen || sourceOverlayOpen} fs={fs} />
 
           {showTabBar &&
-            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} navRail={androidNavRail} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
+            <TabBar swipe={tabSwipe} duoEdge={duo.active ? duo.barEdge : "bottom"} homeIdle={pageActive && tab === "home" ? homeNavIdle : null} onOpenSourceSwitcher={onOpenSourceSwitcher} />}
         </div>
       </div>
     </div>
@@ -1370,7 +2236,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
   langBarSuppressed: boolean;
   onOpenSourceSwitcher?: () => void;
 }) {
-  const { stack, pop, openRootPage } = useNavigationStack();
+  const { stack, navStacks, activeBucket, railBucket, pop, openRootPage } = useNavigationStack();
   const { setTab } = useNavigationActions();
   const { fs, setFs, setTheater, clean, locked } = usePlaybackChrome();
   const { loginOpen, setLoginOpen } = useLoginModal();
@@ -1411,7 +2277,7 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
       }
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing) return;
       if (sourceOverlayOpen || t?.closest?.('[role="dialog"], [role="menu"]')) return;
-      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search"); return; }
+      if (e.key === "/" && availableTabs.includes("search")) { e.preventDefault(); setTab("search", "root"); return; }
       if (["1", "2", "3", "4"].includes(e.key) && !e.repeat) {
         if (stack.length > 0 && topStackKind === "feed") return;
         const targets: (() => void)[] = [];
@@ -1419,9 +2285,9 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
         if (canCategory) targets.push(() => setTab("category"));
         targets.push(() => setTab("profile"));
         if (capabilities.catalog.rankings) {
-          targets.push(() => { if (stack[0]?.kind !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); });
+          targets.push(() => { if (railBucket !== "ranks" || stack.length > 1) openRootPage({ kind: "ranks" }); });
         } else {
-          targets.push(() => { if (stack[0]?.kind !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); });
+          targets.push(() => { if (railBucket !== "settings" || stack.length > 1) openRootPage({ kind: "settings" }); });
         }
         const action = targets[Number(e.key) - 1];
         if (action) {
@@ -1432,10 +2298,12 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-  }, [stack, topStackKind, pop, setTab, openRootPage, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs, capabilities.home, capabilities.catalog.rankings, canCategory]);
+  }, [stack, railBucket, topStackKind, pop, setTab, openRootPage, loginOpen, setLoginOpen, sourceOverlayOpen, fs, setFs, theater, setTheater, availableTabs, capabilities.home, capabilities.catalog.rankings, canCategory]);
 
   const pageActive = stack.length === 0 && !loginOpen && !sourceOverlayOpen;
+  useWarmRootTabs(pageActive, availableTabs);
   const showDemoBanner = isDemoOfflineSource(activeSource) && !fs && !clean && !locked;
+  const overlayOpen = loginOpen || sourceOverlayOpen;
 
   return (
     <div className={`absolute inset-0 flex bg-canvas plat-${platform}`}>
@@ -1448,16 +2316,23 @@ const ShellInner = memo(function ShellInner({ collapsed, theater, portraitDocked
         {showDemoBanner && <DemoSourceBanner />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <MainTabs wide={wide} pageActive={pageActive} covered={stack.length > 0} bottomInset={14} />
-          {stack.map((p, i) => {
-            const top = i === stack.length - 1;
-            const overlayOpen = loginOpen || sourceOverlayOpen;
-            return (
-              <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
-                className="absolute inset-0 bg-bg isolate" enterClass="win-page-in"
-                style={{ zIndex: 30 + i }}>
-                <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} overlayOpen={overlayOpen} />
-              </LayerBox>
-            );
+          {NAV_BUCKETS.map((bucket) => {
+            const bucketStack = navStacks[bucket];
+            const isActiveBucket = bucket === activeBucket;
+            const isRailBucket = bucket === "ranks" || bucket === "settings";
+            return bucketStack.map((p, i) => {
+              const top = isActiveBucket && i === bucketStack.length - 1;
+              return (
+                <LayerBox key={p.key} hidden={!top} inert={!top} ariaHidden={!top || overlayOpen}
+                  backgroundBucket={!isActiveBucket}
+                  revealOnUncover={isActiveBucket && p.kind !== "feed"}
+                  revealPreviousOnEnter={isActiveBucket && !(isRailBucket && i === 0)}
+                  className="absolute inset-0 bg-bg isolate" enterClass="win-page-in"
+                  style={{ zIndex: isActiveBucket ? 30 + i : 20 }}>
+                  <StackPage page={p} onBack={pop} wide={wide} top={top} bottomInset={14} overlayOpen={overlayOpen} isRootPage={isRailBucket && i === 0} />
+                </LayerBox>
+              );
+            });
           })}
         </div>
         <DesktopQuickLanguageBar baseSuppressed={langBarSuppressed || theater || portraitDocked} />
@@ -1535,7 +2410,18 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
 }) {
   const { sourceState, activeSource, refreshSourceState } = useSourceState();
   const { accountScope, accountSync, favs, postFavs, mergePeerLibraries, exportSourceLibraries } = useAccount();
-  const { preferHevc, setPreferHevc } = usePreferences();
+  const {
+    preferHevc,
+    setPreferHevc,
+    skipIntroSecs,
+    setSkipIntroSecs,
+    skipOutroSecs,
+    setSkipOutroSecs,
+    hlsAdFilter,
+    setHlsAdFilter,
+    autoplayMode,
+    setAutoplayMode,
+  } = usePreferences();
   const toast = useToast();
   const { preferences: contentPrefs } = useContentPreferences();
   const [lanBgEnabled, setLanBgEnabled] = useState<boolean>(() => readLanBgSync());
@@ -1546,10 +2432,18 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     activeSource,
     accountScope,
     preferHevc,
+    skipIntroSecs,
+    skipOutroSecs,
+    hlsAdFilter,
+    autoplayMode,
     contentPrefs,
     mergePeerLibraries,
     exportSourceLibraries,
     setPreferHevc,
+    setSkipIntroSecs,
+    setSkipOutroSecs,
+    setHlsAdFilter,
+    setAutoplayMode,
     refreshSourceState,
     toast,
     onIncomingHandoff,
@@ -1559,10 +2453,18 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     activeSource,
     accountScope,
     preferHevc,
+    skipIntroSecs,
+    skipOutroSecs,
+    hlsAdFilter,
+    autoplayMode,
     contentPrefs,
     mergePeerLibraries,
     exportSourceLibraries,
     setPreferHevc,
+    setSkipIntroSecs,
+    setSkipOutroSecs,
+    setHlsAdFilter,
+    setAutoplayMode,
     refreshSourceState,
     toast,
     onIncomingHandoff,
@@ -1584,6 +2486,19 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
         if (line.base) lineBySource = { [ctx.activeSource.id]: line.base };
       } catch { /* optional */ }
     }
+    let networkProxy: LanSyncPayload["networkProxy"];
+    try {
+      const px = await api.proxyState();
+      if (px.mode === "custom" && px.url?.trim()) {
+        networkProxy = { mode: "custom", url: px.url.trim() };
+      } else if (px.mode === "system" || px.mode === "off") {
+        networkProxy = { mode: px.mode };
+      }
+    } catch { /* optional */ }
+    const [{ exportSourceOrganizationMap }, { exportDanmakuConfigForLan }] = await Promise.all([
+      import("../shared/lan/merge"),
+      import("../features/danmaku/danmakuStore"),
+    ]);
     const payload: LanSyncPayload = {
       libraries: ctx.exportSourceLibraries(ids),
       contentPrefs: {
@@ -1595,7 +2510,13 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
         preferHevc: ctx.preferHevc,
         autoLine: autoLineEnabled(),
         ...(lineBySource ? { lineBySource } : {}),
+        skipIntroSecs: ctx.skipIntroSecs,
+        skipOutroSecs: ctx.skipOutroSecs,
+        hlsAdFilter: ctx.hlsAdFilter,
+        autoplayNext: ctx.autoplayMode !== "off",
       },
+      danmakuConfig: exportDanmakuConfigForLan(ids),
+      ...(networkProxy ? { networkProxy } : {}),
     };
     await api.lanUpdateLocalSnapshot(payload).catch(() => {});
   }, []);
@@ -1670,7 +2591,7 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
         void pushGlobalLanSnapshot();
         void api.lanSessionStart({
           deviceName: null,
-          deviceKind: standardDeviceKind(),
+          deviceKind: isMobile ? "phone" : "desktop",
           edition: "standard",
           appVersion: APP_VERSION,
           discoverable: false,
@@ -1715,10 +2636,21 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
         void pushGlobalLanSnapshot();
       }, 500);
     };
+    let unsubDanmaku: (() => void) | null = null;
+    let disposed = false;
+    void import("../features/danmaku/danmakuStore")
+      .then(({ subscribeDanmakuConfig }) => {
+        if (!disposed) unsubDanmaku = subscribeDanmakuConfig(onOrgChanged);
+      })
+      .catch(() => {});
     window.addEventListener("hg:source-org-changed", onOrgChanged);
+    window.addEventListener("hg:proxy-changed", onOrgChanged);
     return () => {
+      disposed = true;
       window.clearTimeout(timer);
+      unsubDanmaku?.();
       window.removeEventListener("hg:source-org-changed", onOrgChanged);
+      window.removeEventListener("hg:proxy-changed", onOrgChanged);
     };
   }, [
     lanBgEnabled,
@@ -1727,6 +2659,10 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
     postFavs.length,
     accountSync.favoritesKnown,
     preferHevc,
+    skipIntroSecs,
+    skipOutroSecs,
+    hlsAdFilter,
+    autoplayMode,
     contentPrefs.blockedTags,
     contentPrefs.pinnedTags,
     pushGlobalLanSnapshot,
@@ -1753,7 +2689,7 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
       if (isLanInterconnectForegroundActive()) return;
       const importedCount = Array.isArray(ev.imported) ? ev.imported.length : 0;
       if (importedCount > 0) {
-        notifyLanSourceChanged();
+        notifySourceChanged();
         lanCtxRef.current.refreshSourceState();
         lanCtxRef.current.toast(tr("lan.sourcesImported", importedCount), "ok", "lan-sources");
       }
@@ -1765,15 +2701,22 @@ const LanBackgroundSyncBridge = memo(function LanBackgroundSyncBridge({
       const installedIds = ctx.sourceState && ctx.sourceState !== "unsupported"
         ? ctx.sourceState.sources.map((s) => s.id)
         : undefined;
-      void applyStandardLanSyncPayload(ev.payload, {
-        installedSourceIds: installedIds,
-        activeSourceId: ctx.activeSource?.id ?? null,
-        accountScope: ctx.accountScope,
-        mergePeerLibraries: ctx.mergePeerLibraries,
-        setPreferHevc: ctx.setPreferHevc,
-      }).then((summary) => {
-        if (!disposed && summary) ctx.toast(summary, "ok", "lan-sync");
-      }).catch(() => {});
+      void import("../features/settings/lanBridge")
+        .then(({ applyStandardLanSyncPayload }) => applyStandardLanSyncPayload(ev.payload, {
+          installedSourceIds: installedIds,
+          activeSourceId: ctx.activeSource?.id ?? null,
+          accountScope: ctx.accountScope,
+          mergePeerLibraries: ctx.mergePeerLibraries,
+          setPreferHevc: ctx.setPreferHevc,
+          setSkipIntroSecs: ctx.setSkipIntroSecs,
+          setSkipOutroSecs: ctx.setSkipOutroSecs,
+          setHlsAdFilter: ctx.setHlsAdFilter,
+          setAutoplayNext: (on) => ctx.setAutoplayMode(on ? (ctx.autoplayMode === "playlist" ? "playlist" : "series") : "off"),
+        }))
+        .then((summary) => {
+          if (!disposed && summary) ctx.toast(summary, "ok", "lan-sync");
+        })
+        .catch(() => {});
     });
 
     register<SourceCookiesUpdatedEvent>("hg:source-cookies-updated", (ev) => {
@@ -1825,11 +2768,11 @@ const TabEffectsBridge = memo(function TabEffectsBridge({
   fs: boolean;
   canHome: boolean;
 }) {
-  const { tab, setTab, stack } = useNavigation();
+  const { tab, railBucket, setTab, stack } = useNavigation();
   tabRef.current = tab;
   const topStackKind = stack[stack.length - 1]?.kind;
   const hasBackConsumer = useHasBackConsumer();
-  const canConsumeBack = hasBackConsumer || rootOverlayOpen || incomingHandoffActive || fs || loginOpen || stack.length > 0 || tab !== defaultTab;
+  const canConsumeBack = hasBackConsumer || rootOverlayOpen || incomingHandoffActive || fs || loginOpen || stack.length > 0 || railBucket !== null || tab !== defaultTab;
 
   const immediateDarkBar = isMobile && (fs || topStackKind === "feed");
   const homeDarkBar = isMobile && tab === "home" && canHome && stack.length === 0;
@@ -1872,8 +2815,8 @@ const TabEffectsBridge = memo(function TabEffectsBridge({
   }, []);
 
   useEffect(() => {
-    if (!availableTabs.includes(tab)) setTab(defaultTab);
-  }, [availableTabs, tab, defaultTab, setTab]);
+    if (railBucket === null && !availableTabs.includes(tab)) setTab(defaultTab);
+  }, [availableTabs, tab, railBucket, defaultTab, setTab]);
   useEffect(() => {
     tracePlayback("navigation.change", { tab, stack: stack.map(p => ({ page: p.kind, key: p.key })), login_open: loginOpen });
   }, [tab, stack, loginOpen]);
@@ -1926,22 +2869,6 @@ const DesktopShortcutsHost = memo(function DesktopShortcutsHost({
   );
 });
 
-function useDelayedUnmount(open: boolean): boolean {
-  const [rendered, setRendered] = useState(open);
-  useEffect(() => {
-    if (open) {
-      setRendered(true);
-      return;
-    }
-    if (!rendered) return;
-    const reduced = typeof window !== "undefined"
-      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const timer = window.setTimeout(() => setRendered(false), reduced ? 0 : 220);
-    return () => window.clearTimeout(timer);
-  }, [open, rendered]);
-  return open || rendered;
-}
-
 /* ============ 入口 ============ */
 const App = memo(function App() {
   useLocale();
@@ -1966,9 +2893,11 @@ const App = memo(function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcutsVisited, setShortcutsVisited] = useState(false);
   const [lanOpen, setLanOpen] = useState(false);
+  const lanMounted = useDelayedUnmount(lanOpen);
   const [lanInitialTarget, setLanInitialTarget] = useState<string | null>(null);
   const [incomingHandoff, setIncomingHandoff] = useState<LanHandoffEvent | null>(null);
   const [pendingHandoffNav, setPendingHandoffNav] = useState<LanHandoffEvent | null>(null);
+  const pendingHandoffOriginSourceRef = useRef<string | undefined>(undefined);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const sourceSwitcherOpen = sourceSwitchAvailable && quickOverlay === "source";
   const linePickerOpen = capabilities.lines && quickOverlay === "line";
@@ -2073,14 +3002,24 @@ const App = memo(function App() {
 
   useEffect(() => {
     if (!pendingHandoffNav) return undefined;
-    if (activeSource?.id !== pendingHandoffNav.payload.sourceId) return undefined;
-    const ev = pendingHandoffNav;
-    // Defer one macrotask so AppProvider's activeSource change effect clears the old stack first.
-    const timer = window.setTimeout(() => {
-      openHandoffPage(ev);
+    const targetSourceId = pendingHandoffNav.payload.sourceId;
+    if (activeSource?.id === targetSourceId) {
+      const ev = pendingHandoffNav;
+      // Defer one macrotask so AppProvider's activeSource change effect clears the old stack first.
+      const timer = window.setTimeout(() => {
+        openHandoffPage(ev);
+        setPendingHandoffNav(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (activeSource?.id && activeSource.id !== pendingHandoffOriginSourceRef.current) {
       setPendingHandoffNav(null);
-    }, 0);
-    return () => window.clearTimeout(timer);
+      return undefined;
+    }
+    const expireTimer = window.setTimeout(() => {
+      setPendingHandoffNav(null);
+    }, 10_000);
+    return () => window.clearTimeout(expireTimer);
   }, [pendingHandoffNav, activeSource?.id, openHandoffPage]);
 
   const handlePlayHandoff = useCallback(async (ev: LanHandoffEvent) => {
@@ -2088,10 +3027,10 @@ const App = memo(function App() {
     setHandoffBusy(true);
     try {
       if (ev.payload.sourceId && ev.payload.sourceId !== activeSource?.id) {
+        pendingHandoffOriginSourceRef.current = activeSource?.id;
         setPendingHandoffNav(ev);
-        await api.sourceActivate(ev.payload.sourceId);
-        notifyLanSourceChanged();
-        refreshSourceState();
+        const next = await api.sourceActivate(ev.payload.sourceId);
+        notifySourceChanged(next);
       } else {
         openHandoffPage(ev);
       }
@@ -2102,7 +3041,7 @@ const App = memo(function App() {
     } finally {
       setHandoffBusy(false);
     }
-  }, [handoffBusy, activeSource?.id, refreshSourceState, openHandoffPage, toast]);
+  }, [handoffBusy, activeSource?.id, openHandoffPage, toast]);
 
   useEffect(() => {
     if (!sourceSwitchAvailable) return;
@@ -2291,7 +3230,7 @@ const App = memo(function App() {
         <DesktopShortcutsHost
           open={shortcutsOpen}
           onClose={handleCloseShortcuts}
-          canPlay={capabilities.playback.hls || capabilities.playback.mp4}
+          canPlay={Boolean(capabilities.playback.hls || capabilities.playback.mp4 || capabilities.playback.flv)}
           canSearch={capabilities.search}
           canComments={capabilities.detail.comments}
           canEpisodes={capabilities.detail.episodes}
@@ -2308,7 +3247,7 @@ const App = memo(function App() {
         canHome={capabilities.home}
       />
       <LanBackgroundSyncBridge onIncomingHandoff={setIncomingHandoff} />
-      {lanOpen && (
+      {lanMounted && (
         <Suspense fallback={null}>
           <LanInterconnect
             open={lanOpen}

@@ -110,8 +110,20 @@ export const BUILTIN_META_MAP: Readonly<Record<BuiltinLocale, LocaleMeta>> = {
   },
 };
 
-/** Extract an uppercase ASCII A–Z index letter from the English language name (fallback "#"). */
-export function getLocaleIndexLetter(englishName: string | undefined, code: string): string {
+/** Extract a compact script/language badge glyph (distinguishing Simplified/Traditional Chinese). */
+export function getLocaleIndexLetter(
+  englishName: string | undefined,
+  code: string,
+  nativeName?: string,
+): string {
+  const normalized = (code || "").trim().toLowerCase();
+  if (normalized === "zh-cn" || normalized.startsWith("zh-hans")) return "简";
+  if (normalized === "zh-tw" || normalized === "zh-hk" || normalized === "zh-mo" || normalized.startsWith("zh-hant")) return "繁";
+  if (normalized === "en" || normalized.startsWith("en-")) return "EN";
+  if (normalized === "ja" || normalized.startsWith("ja-")) return "日";
+  if (normalized === "ko" || normalized.startsWith("ko-")) return "한";
+  const nativeFirst = (nativeName || "").trim();
+  if (nativeFirst && /[^\x00-\x7F]/.test(nativeFirst[0])) return nativeFirst[0];
   const raw = (englishName || code || "").trim();
   const match = /[A-Za-z]/.exec(raw);
   return match ? match[0].toUpperCase() : "#";
@@ -129,12 +141,19 @@ export function compareByEnglishName(
   return (a.code || a.locale || "").localeCompare(b.code || b.locale || "", "en");
 }
 
-/** Format compact display text that always includes the English identifier (e.g. "Chinese (Simplified) · 简体中文"). */
+/** Return the primary native language name for tight summary rows (e.g. "简体中文", "English"). */
+export function formatLocaleCompactName(meta: { englishName?: string; name?: string; label?: string; nativeName?: string; code?: string; locale?: string }): string {
+  const native = (meta.label || meta.nativeName || "").trim();
+  const english = (meta.englishName || meta.name || meta.code || meta.locale || "").trim();
+  return native || english;
+}
+
+/** Format native-first display text with English identifier when distinct (e.g. "简体中文 · Chinese (Simplified)"). */
 export function formatLocaleOptionSummary(meta: { englishName?: string; name?: string; label?: string; nativeName?: string; code?: string; locale?: string }): string {
   const english = (meta.englishName || meta.name || meta.code || meta.locale || "").trim();
   const native = (meta.label || meta.nativeName || "").trim();
   if (!native || native.toLowerCase() === english.toLowerCase()) return english;
-  return `${english} · ${native}`;
+  return `${native} · ${english}`;
 }
 
 export const BUILTIN_METAS: readonly LocaleMeta[] = BUILTIN_LOCALES.map(

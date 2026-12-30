@@ -6,8 +6,8 @@
    ========================================================================== */
 
 :root {
-  --upd-ok: var(--p-ok, var(--p-success));
-  --upd-ok-text: var(--p-ok, var(--p-success));
+  --upd-ok: var(--p-success);
+  --upd-ok-text: var(--p-success);
   --upd-on-ok: #0d2415;
   --upd-ok-soft: rgb(139 211 160 / .13);
   --upd-ok-edge: rgb(139 211 160 / .34);
@@ -19,7 +19,7 @@
 }
 
 html.theme-light {
-  --upd-ok: var(--p-ok, var(--p-success));
+  --upd-ok: var(--p-success);
   --upd-ok-text: #2c6642;
   --upd-on-ok: #ffffff;
   --upd-ok-soft: rgb(79 141 101 / .10);
@@ -29,14 +29,6 @@ html.theme-light {
   --upd-sheen: rgb(255 255 255 / .28);
   --upd-shadow-card: 0 12px 28px rgb(30 28 22 / .14), 0 2px 6px rgb(30 28 22 / .06);
   --upd-hover: rgb(37 36 31 / .05);
-}
-
-html.theme-dynamic,
-html.theme-dynamic.theme-light {
-  --upd-danger-soft: var(--p-danger-c, rgb(255 146 139 / .12));
-  --upd-danger-edge: transparent;
-  --upd-shadow-card: var(--md3-elev-2, 0 2px 8px rgb(0 0 0 / .18));
-  --upd-hover: var(--md3-state-hover, var(--p-hover));
 }
 
 @keyframes hg-upd-spin {
@@ -193,7 +185,7 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
 
 .hg-upd-prompt-title {
   font-size: 13.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   color: var(--p-on);
   line-height: 1.3;
   white-space: nowrap;
@@ -203,7 +195,7 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
 
 .hg-upd-prompt-size {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   color: var(--p-dim);
   flex-shrink: 0;
 }
@@ -259,7 +251,7 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
   min-block-size: 32px;
   padding: 0 13px;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -278,7 +270,7 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
   margin-right: auto;
   min-width: 0;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   color: var(--p-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -392,14 +384,14 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
   background: var(--p-primary);
   color: var(--p-on-primary);
   font-size: 13.5px;
-  font-weight: 750;
+  font-weight: var(--hg-fw-750, 750);
   letter-spacing: -.01em;
   line-height: 1.3;
 }
 
 .hg-upd-ver-current {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--p-on-pc);
   opacity: .94;
 }
@@ -407,7 +399,7 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
 .hg-upd-hero-title {
   margin: 0;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   color: var(--p-on-pc);
   opacity: .96;
   line-height: 1.3;
@@ -424,22 +416,22 @@ html[data-short-landscape="true"] .hg-upd-prompt-mobile-wrap:not([data-subpage="
 
 .hg-upd-hero-date {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   color: var(--p-on-pc);
   opacity: .94;
 }
 
 .hg-upd-hero-pkg {
   font-size: 11px;
-  font-weight: 550;
+  font-weight: var(--hg-fw-550, 550);
   color: var(--p-on-pc);
   opacity: .94;
   white-space: nowrap;
 }
 
-html.theme-light:not(.theme-dynamic) .hg-upd-ver-current,
-html.theme-light:not(.theme-dynamic) .hg-upd-hero-date,
-html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
+html.theme-light .hg-upd-ver-current,
+html.theme-light .hg-upd-hero-date,
+html.theme-light .hg-upd-hero-pkg {
   color: #7a2922;
   opacity: 1;
 }
@@ -467,7 +459,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-eyebrow {
   font-size: 12px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   color: var(--p-mut);
   margin-bottom: 7px;
   padding-inline: 2px;
@@ -512,7 +504,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-strip-title {
   font-size: 13px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   color: var(--p-on);
   line-height: 1.35;
 }
@@ -578,7 +570,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-dash-label {
   font-size: 13.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   color: var(--p-on);
   line-height: 1.3;
 }
@@ -603,7 +595,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-dash-pct {
   font-size: 21px;
-  font-weight: 750;
+  font-weight: var(--hg-fw-750, 750);
   line-height: 1.05;
   letter-spacing: -.02em;
   color: var(--p-primary);
@@ -615,7 +607,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-dash-pct.is-indet {
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   padding: 3px 9px;
   border-radius: 999px;
   background: var(--p-pc);
@@ -626,7 +618,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 .hg-upd-dash-bytes {
   margin-top: 3px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--p-mut);
   white-space: nowrap;
 }
@@ -700,7 +692,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
   border: 1.5px solid var(--ios-edge);
   color: var(--p-dim);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -723,7 +715,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-step-text {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   color: var(--p-dim);
   white-space: nowrap;
   text-align: center;
@@ -731,12 +723,12 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-step-node.is-active .hg-upd-step-text {
   color: var(--p-on);
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
 }
 
 .hg-upd-step-node.is-done .hg-upd-step-text {
   color: var(--upd-ok-text);
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
 }
 
 .hg-upd-step-line {
@@ -797,12 +789,12 @@ html.theme-light:not(.theme-dynamic) .hg-upd-hero-pkg {
 
 .hg-upd-error-title {
   font-size: 13.5px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   color: var(--p-danger);
   line-height: 1.3;
 }
 
-html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
+html.theme-light .hg-upd-error-title {
   color: #9c2520;
 }
 
@@ -827,7 +819,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
   min-height: 38px;
   padding: 8px 12px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--hg-fw-600, 600);
   line-height: 1.3;
   text-align: center;
   white-space: normal;
@@ -855,7 +847,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
   min-height: 44px;
   padding: 8px 16px;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   line-height: 1.3;
   text-align: center;
   display: inline-flex;
@@ -885,7 +877,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
   background: transparent;
   color: var(--p-mut);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--hg-fw-500, 500);
   transition: color .14s ease, background-color .14s ease;
 }
 
@@ -956,7 +948,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
 
 .hg-upd-banner-title {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: var(--hg-fw-700, 700);
   color: var(--p-on-pc);
   line-height: 1.3;
   white-space: nowrap;
@@ -974,7 +966,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-error-title {
   text-overflow: ellipsis;
 }
 
-html.theme-light:not(.theme-dynamic) .hg-upd-banner-sub {
+html.theme-light .hg-upd-banner-sub {
   color: #7a2922;
   opacity: 1;
 }
@@ -996,7 +988,7 @@ html.theme-light:not(.theme-dynamic) .hg-upd-banner-sub {
   background: var(--p-primary);
   color: var(--p-on-primary);
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   white-space: nowrap;
 }
 
@@ -1088,87 +1080,6 @@ html.theme-light:not(.theme-dynamic) .hg-upd-banner-sub {
   .hg-upd-footer {
     padding: 8px 16px 10px;
     gap: 6px;
-  }
-}
-
-/* Material 3 dynamic color alignment */
-html.theme-dynamic .hg-upd-prompt {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-  box-shadow: var(--md3-elev-2, var(--upd-shadow-card));
-}
-
-html.theme-dynamic .hg-upd-prompt-desktop,
-html.theme-dynamic .hg-upd-prompt-mobile {
-  background: var(--p-s3, var(--p-s2));
-}
-
-html.theme-dynamic .hg-upd-prompt-logo,
-html.theme-dynamic .hg-upd-hero-logo {
-  box-shadow: var(--md3-elev-1, 0 1px 3px rgb(0 0 0 / .16));
-}
-
-html.theme-dynamic .hg-upd-prompt-mob-foot {
-  border-top-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-upd-hero {
-  border-bottom-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-upd-footer {
-  border-top-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-upd-dialog.is-mobile .hg-upd-hero {
-  border-color: transparent;
-}
-
-html.theme-dynamic .hg-upd-hero-close.ios-icon-button {
-  background: var(--md3-state-hover, transparent);
-  border-color: transparent;
-}
-
-html.theme-dynamic .hg-upd-ver-current,
-html.theme-dynamic .hg-upd-hero-date,
-html.theme-dynamic .hg-upd-hero-pkg,
-html.theme-dynamic .hg-upd-banner-sub {
-  color: var(--p-on-pc);
-  opacity: 1;
-}
-
-html.theme-dynamic .hg-upd-strip,
-html.theme-dynamic .hg-upd-dash:not(.is-done) {
-  background: var(--p-s2);
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-upd-track-fill {
-  transition: width 220ms var(--md3-ease-emphasized, cubic-bezier(.2, 0, 0, 1));
-}
-
-html.theme-dynamic .hg-upd-step-dot {
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-upd-error-card {
-  background: var(--p-danger-c, var(--upd-danger-soft));
-  border-color: transparent;
-}
-
-html.theme-dynamic .hg-upd-error-title,
-html.theme-dynamic .hg-upd-error-reason {
-  color: var(--p-on-danger-c, var(--p-danger));
-  opacity: 1;
-}
-
-html.theme-dynamic .hg-upd-settings-banner.ios-button {
-  border-color: transparent;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  html.theme-dynamic .hg-upd-settings-banner.ios-button:not(:disabled):hover {
-    background: var(--p-pc);
-    background-image: linear-gradient(var(--md3-state-hover, var(--p-hover)), var(--md3-state-hover, var(--p-hover)));
   }
 }
 

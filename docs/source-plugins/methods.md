@@ -35,7 +35,7 @@
 
 ## 核心方法
 
-JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：① 视频核心（`capabilities.detail.episodes: true`，且联网源须启用 `capabilities.playback.hls` 或 `capabilities.playback.mp4`；三类网络声明均为空的离线源可不提供播放能力）；② 纯图文源（`capabilities.posts: true`，无需伪造 `detail.episodes` 或 `playback`）。能力声明通过包校验，不等于方法已实现；要在壳里走通声明的每条路径。
+JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：① 视频核心（`capabilities.detail.episodes: true`，且联网源须启用 `capabilities.playback.hls`、`capabilities.playback.mp4` 或 `capabilities.playback.flv`；三类网络声明均为空的离线源可不提供播放能力）；② 纯图文源（`capabilities.posts: true`，无需伪造 `detail.episodes` 或 `playback`）。能力声明通过包校验，不等于方法已实现；要在壳里走通声明的每条路径。
 
 | 导出方法 | 输入 | 成功响应 |
 | --- | --- | --- |
@@ -64,9 +64,11 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
 ### 详情与播放
 
 - [VideoCard / Detail / Episode](../../src/shared/api/types.ts)：卡片常用字段为
-  `id`、可选 `kind`（`"video"` | `"post"`，缺省 `"video"`；标注 `"post"` 时须开启 `capabilities.posts: true` 并实现 `post({ id })`）、`title`、`cover`、`tags`、`episode_count`、`total_episodes`、`score`、
+  `id`、可选 `kind`（`"video"` | `"post"`，缺省 `"video"`；标注 `"post"` 时须开启 `capabilities.posts: true` 并实现 `post({ id })`）、`title`、`cover`、`tags`、`episode_count`、`total_episodes`、可选 `update_label`、`score`、
   `hot`、`like_count`、`collect_count`、`comment_count`、`is_finished`、`is_original`；
   卡片、详情、榜单、帖子与专题均支持可选 `cover_fallbacks: string[]`，在主封面加载失败时由客户端按序回退。
+  `update_label?: string` 是非数字最新集的完整显示名（如 `20261224`、`阿巴阿巴`），不要带“更新至”前缀或“集”后缀；
+  未完结卡片非空时由客户端按当前语言显示“更新至 {update_label}”，缺省仍使用 `episode_count` 的数字模板。
   没有标签时返回 `tags: []`。详情另外提供 `description`、`author`、`counts` 和 `episodes`；
   `episodes` 的条目是 `{ ep_num, title, duration, status }`。集号用唯一的正整数并按实际选集
   顺序返回；不要为了填齐缺号伪造不存在的集。时长数值用秒。
@@ -86,6 +88,7 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
   - `kind: "bytes"`：指定 `target`（默认 `"segment"`，可选 `"playlist"`/`"all"`）与 1～8 步有序 `steps`（`strip-prefix`、`magic-scan`、`png-chunk`、`decompress`（`gzip`/`zlib`/`deflate-raw`）、`xor`、`rc4`、`aes`（`cbc`/`ctr`/`ecb`，AES-128/192/256，`pkcs7`/`none`，可选 `offset`/`limit`））；全流为 `xor` 或 `aes` CTR 时直接支持原生 HTTP `Range` 随机访问窗口解密，且可与 `mp4-cenc` 串联组合（先执行字节变换再解 CENC）。
   宿主在返回前端前一律剥离原始 `inlinePlaylists`/`playlist`/`playlistHevc`/`playlistBaseUrl`、各画质项的 `playlist`/`playlistBaseUrl` 及 `hlsKey`/`decrypt` 字段，仅在内存中绑定当前源与请求作用域（LRU 有界且随清缓存/切线/切源/代理变更清空，绝不落盘或写入日志）；
   `headers` 仅白名单放行合法 `https://` `Referer`（不含控制字符、认证信息或本机/私网主机）、单行可打印 ASCII `User-Agent`（最多 256 字节）与合法 RFC 6454 `http(s)` `Origin`（不含路径、查询串、认证信息或本机/私网主机），`Cookie`、`Authorization` 与其他任意请求头都会被宿主剥离丢弃；有效头仅缓存在短生命周期有界表中供本流 `/hls`、`/seg` 代理附带，并在切换线路、代理或视频源时清空。
+  **播放会话 Cookie**：如果取播放地址时还要建立会话，在同一次 `playback()` 里用 `host.fetch` 或 `host.fetchAsync` 发起原生 HTTPS 请求，等待成功响应后返回播放 URL 即可。宿主从业务源允许的响应中读取新下发的 `Set-Cookie`，仅在其协议、主机、端口及 Cookie 路径和有效期匹配时，供对应的媒体请求使用。主清单、子清单、分片和 Range 均适用；跨域 CDN、封面和其他播放不会借用此会话。不要把 Cookie 放进返回值、URL 或插件存储。仅在 `detail()` 中请求、读取浏览器 Cookie 或复用上次播放地址，均不会建立本次媒体会话。
   声明 `capabilities.playback.mp4` 提供 MP4 等直链时，上游建议支持标准 HTTP `Range` 请求以便拖动与分段加载；
   声明 `capabilities.playback.danmaku: true` 时，`PlayInfo` 可额外返回可选 `danmaku`：支持 `https://` 地址字符串、`{ url, headers?, format? }` 对象（`headers` 沿用同一白名单清洗）、`{ items }` 对象或非空弹幕条目数组；
   `capabilities.playback.subtitles` 为保留字段，当前客户端暂未消费外挂字幕。
@@ -254,7 +257,7 @@ JSON 包校验要求 `capabilities.search` 为 `true`，并二选一满足：①
 | 导出方法 | 输入 | 成功响应及使用条件 |
 | --- | --- | --- |
 | `category` | `{ cate, page, size, sort, order?, jsonOnly }` | `Page<VideoCard>`；`cate` 为频道或分类键，`sort` 是 `channel.sorts` 声明的频道内分类/排序键或 `null`，`jsonOnly` 为布尔值；源声明顶层 `catalog.sorts` 时，标准版频道页另通过可选 `order` 字段传入当前选中的列表排序 key（未声明该字段或由预览/TV 入口调用时省略 `order`）。 |
-| `categories` | `{}` | `{ items: { id, name }[] }`；`id` 会作为 `category` 的 `cate` 传入，点选后进入已有频道页。未实现时宿主会标为 `supported: false`，标准版分类总览保持 manifest 频道不变；实现时分类总览在频道区块前另列「全部分类」。 |
+| `categories` | `{}` | `{ items: { id, name }[] }`；`id` 会作为 `category` 的 `cate` 传入，点选后进入已有频道页。未实现时宿主会标为 `supported: false`，标准版分类总览保持 manifest 频道不变；实现时与 `manifest.catalog.shortcuts` 去重，总分类数不超过 8 项时并入顶部快捷条，超过 8 项时在频道区块前另列「全部分类」展示溢出项。 |
 | `originalVideos` | `{ cate, page, size, sort, jsonOnly }` | `Page<VideoCard>`；由使用独立原创视频入口的目录触发，不需要站点提供该入口时可省略。 |
 | `topics` | `{}` | `{ items: TopicCard[] }`。 |
 | `topic` | `{ slug, page, size, sort? }` | `{ topic: TopicCard, videos: Page<VideoCard>, related?: TopicCard[] }`；`slug` 来自专题列表。源声明顶层 `catalog.sorts` 时，专题详情页将当前选中项（含默认项）的 key 作为 `sort` 传入；未声明时省略 `sort`。 |

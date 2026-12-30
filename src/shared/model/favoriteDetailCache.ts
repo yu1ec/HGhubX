@@ -163,6 +163,7 @@ function sanitizeVideo(raw: Record<string, unknown>): Detail | null {
     score: finite(raw.score) ?? 0,
     episode_count: finite(raw.episode_count) ?? 0,
     total_episodes: finite(raw.total_episodes) ?? 0,
+    update_label: text(raw.update_label, 512),
     episodes,
     is_finished: raw.is_finished === true,
     is_original: finite(raw.is_original) ?? 0,
@@ -293,35 +294,52 @@ export function saveFavoriteSnapshot(
   const store = load();
   const hadBucket = Object.prototype.hasOwnProperty.call(store.buckets, bucketKey);
   const previous = hadBucket ? store.buckets[bucketKey] : { videos: {}, posts: {} };
-  let prevBucketJson = hadBucket ? serializedBucketJson.get(bucketKey) : undefined;
-  if (hadBucket && prevBucketJson === undefined) {
-    prevBucketJson = serializeBucket(previous);
-    serializedBucketJson.set(bucketKey, prevBucketJson);
-  }
   const merged: Snapshot = {
     videos: { ...previous.videos },
     posts: { ...previous.posts },
   };
+  let patchedAny = false;
   for (const [id, detail] of Object.entries(patch.videos ?? {})) {
     const item = sanitizeVideo(detail as unknown as Record<string, unknown>);
-    if (item) merged.videos[Number(id)] = item;
+    if (item) {
+      merged.videos[Number(id)] = item;
+      patchedAny = true;
+    }
   }
   for (const [id, post] of Object.entries(patch.posts ?? {})) {
     const item = sanitizePost(post as unknown as Record<string, unknown>);
-    if (item) merged.posts[Number(id)] = item;
+    if (item) {
+      merged.posts[Number(id)] = item;
+      patchedAny = true;
+    }
   }
   const pruned = pruneAndCapBucket(merged, keep);
-  const hasEntries = Object.keys(pruned.videos).length > 0 || Object.keys(pruned.posts).length > 0;
-  const nextBucketJson = hasEntries ? serializeBucket(pruned) : undefined;
-  if (hadBucket === hasEntries && nextBucketJson === prevBucketJson && flushTimer === undefined) {
+  const prevVideoCount = Object.keys(previous.videos).length;
+  const prevPostCount = Object.keys(previous.posts).length;
+  const nextVideoCount = Object.keys(pruned.videos).length;
+  const nextPostCount = Object.keys(pruned.posts).length;
+  const hasEntries = nextVideoCount > 0 || nextPostCount > 0;
+  if (!hadBucket && !hasEntries && flushTimer === undefined) {
     return;
+  }
+  if (!patchedAny && hadBucket === hasEntries && prevVideoCount === nextVideoCount && prevPostCount === nextPostCount && flushTimer === undefined) {
+    let sameKeys = true;
+    for (const k of Object.keys(pruned.videos)) {
+      if (!(k in previous.videos)) { sameKeys = false; break; }
+    }
+    if (sameKeys) {
+      for (const k of Object.keys(pruned.posts)) {
+        if (!(k in previous.posts)) { sameKeys = false; break; }
+      }
+    }
+    if (sameKeys) return;
   }
   delete store.buckets[bucketKey];
   serializedBucketJson.delete(bucketKey);
-  if (hasEntries && nextBucketJson !== undefined) {
+  if (hasEntries) {
     // 新写入的分桶挪到末尾，超出上限时先淘汰最久未写的分桶。
+    // 延迟序列化至 writeStoreNow()，避免每批 6 条水合重复 JSON.stringify 全部 600 条详情。
     store.buckets[bucketKey] = pruned;
-    serializedBucketJson.set(bucketKey, nextBucketJson);
     const keys = Object.keys(store.buckets);
     for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_BUCKETS))) {
       delete store.buckets[stale];

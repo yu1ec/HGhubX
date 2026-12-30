@@ -499,7 +499,7 @@ export function DanmakuServerManagerModal({ open, onClose }: { open: boolean; on
           })}
         </div>
       )}
-      <div className="pt-2 border-t border-white/10 shrink-0">
+      <div className="pt-2 border-t border-[var(--ios-edge)] shrink-0">
         <div className="text-[13px] font-medium text-on mb-2">{tr("danmaku.styleAndFilters")}</div>
         <DanmakuStyleControls />
       </div>

@@ -2,13 +2,14 @@ import { memo, useCallback, useEffect, useRef, type ButtonHTMLAttributes } from 
 import { fmt } from "../api/api";
 import { cardIdentityKey, isPostCard } from "../api/cardKind";
 import type { VideoCard } from "../api/types";
-import { ICheck, IHeartF, IPlayF, IStarF } from "./icons";
+import { ICheck, IFireF, IHeartF, IPlayF, IStarF } from "./icons";
 import { Img } from "./ui";
 import type { CoverRole } from "./coverFit";
 import { Button } from "./ios/controls";
 import { FilteredContent } from "./FilteredContent";
 import { VirtualMediaGrid } from "./VirtualMediaGrid";
 import { tr, useLocale } from "../i18n";
+import { cardEpisodeLabel } from "../lib/episodeDisplay";
 
 export { VirtualMediaGrid, MEDIA_GRID_VIRTUALIZE_THRESHOLD } from "./VirtualMediaGrid";
 
@@ -48,26 +49,39 @@ function videoCornerBadges(v: VideoCard, locale: string): readonly CornerBadge[]
 
 function ScoreBadge({ score }: { score: number }) {
   return Number.isFinite(score) && score > 0 ? <span className="ios-score-badge" aria-label={tr("shared.ratingWithValue", score.toFixed(1))}>
-    <IStarF size={12} />{score.toFixed(1)}
+    <IStarF size={11} />{score.toFixed(1)}
   </span> : null;
 }
 
-export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, coverSourceId, sourceTag, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, score, priority = false, fetchPriority, itemId, itemKey, onOpen, onOpenId, onOpenKey, blockedReason, onLongPress, onLongPressId, onLongPressKey, selectionMode = false, selected = false, coverRole = "video" }: {
-  title: string; cover: string; coverFallbacks?: readonly string[]; coverSourceId?: string | null; sourceTag?: string; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: readonly CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; itemId?: number; itemKey?: string; onOpen?: () => void; onOpenId?: (id: number) => void; onOpenKey?: (key: string) => void; blockedReason?: string | null;
+export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks, coverSourceId, sourceTag, subtitle, badge, badgeTone = "default", cornerBadges, episode, progress, progressLabel, watchRatio, score, priority = false, fetchPriority, itemId, itemKey, onOpen, onOpenId, onOpenKey, blockedReason, onLongPress, onLongPressId, onLongPressKey, selectionMode = false, selected = false, coverRole = "video" }: {
+  title: string; cover: string; coverFallbacks?: readonly string[]; coverSourceId?: string | null; sourceTag?: string; subtitle?: string; badge?: string; badgeTone?: "default" | "update"; cornerBadges?: readonly CornerBadge[]; episode?: string; progress?: string; progressLabel?: string; watchRatio?: number; score?: number; priority?: boolean; fetchPriority?: "high" | "low" | "auto"; itemId?: number; itemKey?: string; onOpen?: () => void; onOpenId?: (id: number) => void; onOpenKey?: (key: string) => void; blockedReason?: string | null;
   onLongPress?: () => void; onLongPressId?: (id: number) => void; onLongPressKey?: (key: string) => void; selectionMode?: boolean; selected?: boolean; coverRole?: CoverRole;
 }) {
   useLocale();
   const pressTimer = useRef<number | undefined>(undefined);
-  const pressStart = useRef<{ x: number; y: number } | null>(null);
+  const suppressTimer = useRef<number | undefined>(undefined);
+  const pressStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const pointerActive = useRef(false);
   const suppressClick = useRef(false);
   const clearPress = () => {
     window.clearTimeout(pressTimer.current);
     pressTimer.current = undefined;
     pressStart.current = null;
   };
-  useEffect(() => clearPress, []);
+  const clearSuppressTimer = () => {
+    window.clearTimeout(suppressTimer.current);
+    suppressTimer.current = undefined;
+  };
+  useEffect(() => () => {
+    clearPress();
+    clearSuppressTimer();
+  }, []);
   const open = () => {
-    if (suppressClick.current) { suppressClick.current = false; return; }
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      clearSuppressTimer();
+      return;
+    }
     if (onOpenKey && itemKey !== undefined) onOpenKey(itemKey);
     else if (onOpenId && itemId !== undefined) onOpenId(itemId);
     else onOpen?.();
@@ -75,35 +89,60 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   const hasLongPress = Boolean(onLongPress || (onLongPressKey && itemKey !== undefined) || (onLongPressId && itemId !== undefined));
   const triggerLongPress = () => {
     suppressClick.current = true;
+    clearSuppressTimer();
     clearPress();
     if (onLongPressKey && itemKey !== undefined) onLongPressKey(itemKey);
     else if (onLongPressId && itemId !== undefined) onLongPressId(itemId);
     else onLongPress?.();
   };
-  const releaseSuppressClick = () => { window.setTimeout(() => { suppressClick.current = false; }, 0); };
+  const releaseSuppressClick = () => {
+    clearSuppressTimer();
+    suppressTimer.current = window.setTimeout(() => {
+      suppressTimer.current = undefined;
+      suppressClick.current = false;
+    }, 380);
+  };
   const pressProps: ButtonHTMLAttributes<HTMLButtonElement> = hasLongPress ? {
     onPointerDown: event => {
+      if (!event.isPrimary) return;
       if (event.pointerType === "mouse" && event.button !== 0) return;
+      pointerActive.current = true;
       suppressClick.current = false;
+      clearSuppressTimer();
       clearPress();
-      pressStart.current = { x: event.clientX, y: event.clientY };
+      pressStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
       pressTimer.current = window.setTimeout(triggerLongPress, 550);
     },
     onPointerMove: event => {
       const start = pressStart.current;
-      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) clearPress();
+      if (start && start.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) clearPress();
     },
-    onPointerUp: () => { clearPress(); if (suppressClick.current) releaseSuppressClick(); },
-    onPointerCancel: () => { clearPress(); suppressClick.current = false; },
+    onPointerUp: event => {
+      if (pressStart.current && pressStart.current.id !== event.pointerId) return;
+      pointerActive.current = false;
+      clearPress();
+      if (suppressClick.current) releaseSuppressClick();
+    },
+    onPointerCancel: event => {
+      if (pressStart.current && pressStart.current.id !== event.pointerId) return;
+      pointerActive.current = false;
+      clearPress();
+      if (suppressClick.current) releaseSuppressClick();
+      else clearSuppressTimer();
+    },
     onContextMenu: event => {
       event.preventDefault();
-      if (!suppressClick.current) { triggerLongPress(); releaseSuppressClick(); }
+      if (!suppressClick.current) {
+        triggerLongPress();
+        if (!pointerActive.current) releaseSuppressClick();
+      }
     },
     onDragStart: event => event.preventDefault(),
   } : {};
   const selection = selectionMode ? <span className="ios-poster-select" aria-hidden="true">{selected && <ICheck size={16} strokeWidth={2.4} />}</span> : null;
   const className = `ios-poster${hasLongPress ? " has-long-press" : ""}${selected ? " is-selected" : ""}`;
-  const ariaLabel = selectionMode ? `${selected ? tr("shared.deselect") : tr("shared.select")}${title}` : title;
+  const selectPrefix = selected ? tr("shared.deselect") : tr("shared.select");
+  const ariaLabel = selectionMode ? (/[A-Za-z0-9]$/.test(selectPrefix) ? `${selectPrefix} ${title}` : `${selectPrefix}${title}`) : title;
   if (blockedReason) return <Button onClick={open} className={className} aria-label={selectionMode ? ariaLabel : tr("shared.contentMatchedABlockedTagView")}
     aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
     <span className="ios-poster-art flex flex-col items-center justify-center gap-3 px-3 text-center text-mut">
@@ -123,8 +162,10 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
   const hasScore = !selectionMode && typeof score === "number" && Number.isFinite(score) && score > 0;
   const hasCornerBadges = Boolean(cornerBadges && cornerBadges.length > 0);
   const hasBottomMeta = Boolean(episode || progress);
+  const hasWatchBar = typeof watchRatio === "number" && Number.isFinite(watchRatio) && watchRatio > 0;
+  const watchPercent = hasWatchBar ? Math.round(Math.min(1, Math.max(0.05, watchRatio)) * 100) : 0;
   return <Button onClick={open} className={className} aria-label={ariaLabel} aria-pressed={selectionMode ? selected : undefined} {...pressProps}>
-    <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}${selectionMode ? " has-selection-badge" : ""}`}>
+    <span className={`ios-poster-art${badge || hasCornerBadges ? " has-poster-badge" : ""}${hasScore ? " has-score-badge" : ""}${selectionMode ? " has-selection-badge" : ""}${hasWatchBar ? " has-watchbar" : ""}`}>
       <Img src={cover} fallbacks={coverFallbacks} sourceId={coverSourceId} alt="" eager={priority} fetchPriority={fetchPriority} adaptive coverRole={coverRole} />
       {hasCornerBadges ? (
         <span className="ios-poster-badges">
@@ -143,10 +184,15 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
         ) : episode ? (
           <span className="ios-poster-progress"><span className="ios-poster-ep">{episode}</span></span>
         ) : (
-          <span className="ios-poster-progress" aria-label={progressLabel || undefined}><IPlayF size={12} />{progress}</span>
+          <span className="ios-poster-progress" aria-label={progressLabel || undefined}><IPlayF size={11} />{progress}</span>
         )
       )}
-      <span className="ios-poster-play" aria-hidden="true"><IPlayF size={23} /></span>
+      {hasWatchBar && (
+        <span className="ios-poster-watchbar" aria-hidden="true">
+          <span style={{ width: `${watchPercent}%` }} />
+        </span>
+      )}
+      <span className="ios-poster-play" aria-hidden="true"><IPlayF size={18} /></span>
       {selection}
     </span>
     <span className="ios-poster-title">{title}</span>
@@ -158,11 +204,6 @@ export const MediaCard = memo(function MediaCard({ title, cover, coverFallbacks,
     ) : subtitle && <span className="ios-poster-subtitle">{subtitle}</span>}
   </Button>;
 });
-
-function completedEpisodeLabel(v: VideoCard): string {
-  const total = Number(v.total_episodes) > 0 ? Number(v.total_episodes) : Number(v.episode_count);
-  return total > 0 ? tr("account.allEps", total) : tr("account.completed");
-}
 
 export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVideo, priority = false }: {
   v: VideoCard; onOpen?: () => void; onOpenVideo?: (v: VideoCard) => void; priority?: boolean;
@@ -179,7 +220,7 @@ export const WaterfallCard = memo(function WaterfallCard({ v, onOpen, onOpenVide
   }
   return <MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} onOpen={handleOpen} priority={priority} score={v.score}
     cornerBadges={videoCornerBadges(v, locale)}
-    episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
+    episode={cardEpisodeLabel(v)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""}
     progress={fmt(v.hot)}
     progressLabel={tr("shared.plays", fmt(v.hot))} />;
@@ -241,7 +282,7 @@ export const RowCard = memo(function RowCard({ v, onOpen, onOpenVideo, priority 
   const views = fmt(v.hot);
   return <div className="ios-row-card"><MediaCard title={v.title} cover={v.cover} coverFallbacks={v.cover_fallbacks} score={v.score} priority={priority} fetchPriority={fetchPriority} onOpen={handleOpen}
     cornerBadges={videoCornerBadges(v, locale)}
-    episode={v.is_finished ? completedEpisodeLabel(v) : tr("account.updatedToEp", v.episode_count)}
+    episode={cardEpisodeLabel(v)}
     progress={views}
     progressLabel={tr("shared.plays", views)}
     subtitle={v.tags?.slice(0, 2).join(" · ") || v.author?.name || ""} />
@@ -262,12 +303,22 @@ export const RankRow = memo(function RankRow({ item, onOpen, onOpenRank, metricM
     if (onOpenRank) onOpenRank(item);
     else onOpen?.();
   }, [onOpenRank, onOpen, item]);
+  const metricValue = fmt(item.metric_value);
+  const metricLabel = item.metric_label?.trim() || "";
+  const metricText = metricLabel ? `${metricLabel} ${metricValue}` : metricValue;
+  const metricIcon = /play|view|watch|播|看|观/i.test(metricLabel)
+    ? <IPlayF size={12} aria-hidden="true" />
+    : /score|rate|star|评|分/i.test(metricLabel)
+      ? <IStarF size={12} aria-hidden="true" />
+      : /hot|heat|fire|trend|热|人气/i.test(metricLabel)
+        ? <IFireF size={13} aria-hidden="true" />
+        : <IHeartF size={13} aria-hidden="true" />;
   return <Button className="ios-rank-row" onClick={handleOpen}>
     <span className={`ios-rank-number ${item.rank < 4 ? "is-top" : ""}`}>{String(item.rank).padStart(2, "0")}</span>
     <span className="ios-rank-cover"><Img src={item.cover} fallbacks={item.cover_fallbacks} eager={priority} adaptive />{typeof item.score === "number" && <ScoreBadge score={item.score} />}</span>
     <span className="ios-rank-copy"><strong>{item.title}</strong><span>{item.tags?.slice(0, 2).join(" · ")}</span>
       <span className="ios-rank-meter" aria-hidden="true"><span style={{ width: `${Math.max(6, item.metric_value / Math.max(1, metricMax) * 100)}%` }} /></span>
     </span>
-    <span className="ios-rank-metric"><IHeartF size={13} />{fmt(item.metric_value)}</span>
+    <span className="ios-rank-metric" title={metricText} aria-label={metricText}>{metricIcon}{metricValue}</span>
   </Button>;
 });

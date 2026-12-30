@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { Logo } from "../shared/ui/icons";
-import { disableTvPin, enableTvPin, unlockTvSession, useTvPin, verifyTvPin } from "./pinLock";
-import { focusElement, registerModalElement, useRemoteScope, type RemoteKey } from "./remote";
+import { disableTvPin, enableTvPin, touchTvPinActivity, unlockTvSession, useTvPin, verifyTvPin } from "./pinLock";
+import { focusElement, registerModalElement, subscribeRemoteActivity, useRemoteScope, type RemoteKey } from "./remote";
 import { TvModal } from "./ui";
 
 const KEYPAD = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "clear", "0", "delete"] as const;
@@ -278,6 +278,20 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
   const [error, setError] = useState("");
   const [hadFailure, setHadFailure] = useState(false);
   const { cooldownLeft, recordFailure, resetFailures } = usePinCooldown();
+
+  useEffect(() => {
+    if (!pin.enabled || pin.locked || pin.relockMinutes <= 0) return undefined;
+    touchTvPinActivity();
+    const onActivity = () => touchTvPinActivity();
+    const unsubRemote = subscribeRemoteActivity(onActivity);
+    window.addEventListener("pointerdown", onActivity, { passive: true });
+    window.addEventListener("keydown", onActivity, { passive: true });
+    return () => {
+      unsubRemote();
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
+    };
+  }, [pin.enabled, pin.locked, pin.relockMinutes]);
 
   useLayoutEffect(() => {
     if (!pin.locked) return undefined;

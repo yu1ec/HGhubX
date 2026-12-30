@@ -11,13 +11,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   MODERN_CSS_TARGETS,
-  buildCascadeLayerPadScaffold,
   createStripPadScaffoldPlugin,
   findLegacyMainCssAsset,
-  foldPropertiesLayer,
   legacyCss,
   legacyValueFallbacks,
-  measureMainCssCascadeLayers,
 } from "./scripts/legacy-css";
 
 const host = process.env.TAURI_DEV_HOST;
@@ -184,20 +181,10 @@ function standardCssLayerPlugin(): Plugin {
   };
 }
 
-const stripPadScaffold = createStripPadScaffoldPlugin("(?:duo|md3)");
+const stripPadScaffold = createStripPadScaffoldPlugin("duo");
 
 const IOS_DUO_ASSET_PLACEHOLDER = "__HGHUBX_IOS_DUO_CSS_ASSET__";
 const IOS_DUO_LEGACY_ASSET_PLACEHOLDER = "__HGHUBX_IOS_DUO_CSS_LEGACY_ASSET__";
-const ANDROID_MD3_ASSET_PLACEHOLDER = "__HGHUBX_ANDROID_MD3_CSS_ASSET__";
-const ANDROID_MD3_LEGACY_ASSET_PLACEHOLDER = "__HGHUBX_ANDROID_MD3_CSS_LEGACY_ASSET__";
-const ANDROID_MD3_CSS_FILES = [
-  "src/styles/md3-tokens.css",
-  "src/styles/md3-chrome.css",
-  "src/styles/md3-controls.css",
-  "src/styles/md3-overlays.css",
-  "src/styles/md3-surfaces.css",
-  "src/styles/md3-feedback.css",
-] as const;
 
 /**
  * Emit `src/styles/ios-duo.css` as standalone modern + legacy CSS assets outside `style-*.css`,
@@ -301,111 +288,6 @@ function iosDuoCssAssetPlugins(): Plugin[] {
         }
         if (item.code.includes(IOS_DUO_LEGACY_ASSET_PLACEHOLDER)) {
           item.code = item.code.replaceAll(IOS_DUO_LEGACY_ASSET_PLACEHOLDER, legacyFileName);
-        }
-      }
-    },
-  };
-
-  return [preparePlugin, emitPlugin];
-}
-
-/**
- * Emit the 6 Android-only MD3 stylesheets (`src/styles/md3-*.css`) as standalone modern + legacy
- * CSS assets outside `style-*.css`, avoiding MD3 / `html.theme-dynamic` overhead on iOS, desktop,
- * HarmonyOS, Linux, and classic-mode Android. Runs after `legacyCss` (`enforce: "post"`) so
- * `md3-legacy-*.css` matches the exact `:not(#\#)` rank of `style-legacy-*.css`, while `md3-*.css`
- * keeps native `@layer` with zero `:not(#\#)` inflation.
- */
-function androidMd3CssAssetPlugins(): Plugin[] {
-  const runtimeDiagPath = abs("src/shared/diagnostics/runtimeDiagnostics.ts");
-  const md3SrcPaths = ANDROID_MD3_CSS_FILES.map((rel) => abs(rel));
-
-  const preparePlugin: Plugin = {
-    name: "hghubx-android-md3-css-prepare",
-    apply: "build",
-    enforce: "pre",
-    transform(code, id) {
-      const clean = normalizePath(id.split("?")[0]);
-      if (clean !== runtimeDiagPath || !code.includes("__HGHUBX_ANDROID_MD3_CSS__")) return null;
-      return {
-        code: code
-          .replace(
-            /(?<!declare\s+const\s+)\b__HGHUBX_ANDROID_MD3_CSS_LEGACY__\b/g,
-            JSON.stringify(ANDROID_MD3_LEGACY_ASSET_PLACEHOLDER),
-          )
-          .replace(
-            /(?<!declare\s+const\s+)\b__HGHUBX_ANDROID_MD3_CSS__\b/g,
-            JSON.stringify(ANDROID_MD3_ASSET_PLACEHOLDER),
-          ),
-        map: null,
-      };
-    },
-  };
-
-  const emitPlugin: Plugin = {
-    name: "hghubx-android-md3-css-emit",
-    apply: "build",
-    enforce: "post",
-    async generateBundle(_, bundle) {
-      const legacyMain = findLegacyMainCssAsset(bundle);
-      if (!legacyMain) {
-        throw new Error("androidMd3CssAssetPlugins: legacy main CSS asset not found in bundle");
-      }
-      const legacyMainCss =
-        typeof legacyMain.source === "string"
-          ? legacyMain.source
-          : Buffer.from(legacyMain.source).toString("utf8");
-
-      const layers = measureMainCssCascadeLayers(legacyMainCss);
-      const padScaffold = buildCascadeLayerPadScaffold(layers, "md3");
-
-      const combined = md3SrcPaths.map((p) => readFileSync(p, "utf8")).join("\n");
-
-      const modernMinified = lightningTransform({
-        filename: "md3.css",
-        code: Buffer.from(combined),
-        targets: MODERN_CSS_TARGETS,
-        minify: true,
-      }).code;
-
-      const legacyResult = await postcss([
-        foldPropertiesLayer,
-        legacyValueFallbacks,
-        presetEnv({
-          browsers: ["Chrome >= 66", "Safari >= 13"],
-          stage: 2,
-          features: {
-            "cascade-layers": true,
-            "nesting-rules": true,
-            "custom-properties": false,
-            "focus-visible-pseudo-class": false,
-            "focus-within-pseudo-class": false,
-            "has-pseudo-class": false,
-          },
-        }),
-        stripPadScaffold,
-      ]).process(`${padScaffold}\n${combined}`, { from: md3SrcPaths[0], map: false });
-      for (const warning of legacyResult.warnings()) this.warn(warning.toString());
-
-      const legacyMinified = lightningTransform({
-        filename: "md3-legacy.css",
-        code: Buffer.from(legacyResult.css),
-        targets: { chrome: 66 << 16, safari: 13 << 16 },
-        minify: true,
-      }).code;
-
-      const modernFileName = `assets/md3-${hash8(modernMinified)}.css`;
-      const legacyFileName = `assets/md3-legacy-${hash8(legacyMinified)}.css`;
-      this.emitFile({ type: "asset", fileName: modernFileName, source: modernMinified });
-      this.emitFile({ type: "asset", fileName: legacyFileName, source: legacyMinified });
-
-      for (const item of Object.values(bundle)) {
-        if (item.type !== "chunk") continue;
-        if (item.code.includes(ANDROID_MD3_ASSET_PLACEHOLDER)) {
-          item.code = item.code.replaceAll(ANDROID_MD3_ASSET_PLACEHOLDER, modernFileName);
-        }
-        if (item.code.includes(ANDROID_MD3_LEGACY_ASSET_PLACEHOLDER)) {
-          item.code = item.code.replaceAll(ANDROID_MD3_LEGACY_ASSET_PLACEHOLDER, legacyFileName);
         }
       }
     },
@@ -675,14 +557,11 @@ export default defineConfig(({ mode, command }) => {
   const isBuild = command === "build";
   const appVersion = isTv ? (tvVersion || standardVersion) : standardVersion;
   const [iosDuoPrepare, iosDuoEmit] = iosDuoCssAssetPlugins();
-  const [androidMd3Prepare, androidMd3Emit] = androidMd3CssAssetPlugins();
 
   const extraDefines: Record<string, string> = {};
   if (!isBuild || isTv) {
     extraDefines.__HGHUBX_IOS_DUO_CSS__ = JSON.stringify("");
     extraDefines.__HGHUBX_IOS_DUO_CSS_LEGACY__ = JSON.stringify("");
-    extraDefines.__HGHUBX_ANDROID_MD3_CSS__ = JSON.stringify("");
-    extraDefines.__HGHUBX_ANDROID_MD3_CSS_LEGACY__ = JSON.stringify("");
   }
   if (!isBuild || !isTv) {
     extraDefines.__HGHUBX_TV_I18N_SCRIPTS__ = "null";
@@ -714,11 +593,11 @@ export default defineConfig(({ mode, command }) => {
     // optimize:false 让 Tailwind 不做本地 lightningcss 优化，兼容性变换统一交给 legacyCss。
     plugins: [
       editionI18nPrunePlugin(isTv),
-      ...(isTv ? [tvBundleSlimPlugin()] : [hlsWorkerAssetPlugin(isBuild), standardCssLayerPlugin(), iosDuoPrepare, androidMd3Prepare]),
+      ...(isTv ? [tvBundleSlimPlugin()] : [hlsWorkerAssetPlugin(isBuild), standardCssLayerPlugin(), iosDuoPrepare]),
       react(),
       tailwindcss({ optimize: false }),
       legacyCss(isTv ? { chrome: 52 } : { chrome: 66, safari: 13 }),
-      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit, androidMd3Emit]),
+      ...(isTv ? [tvClassicScriptPlugin()] : [iosDuoEmit]),
     ],
     clearScreen: false,
     // 标准版版本号读 package.json，TV 版读 src-tauri/tauri.tv.conf.json，避免界面与打包版本漂移
@@ -744,7 +623,7 @@ export default defineConfig(({ mode, command }) => {
       // 由 esbuild 降级 async/await、对象展开与可选链，并配合 scripts/patch-tv-apk.py 改写 Tauri IPC 引导脚本。
       target: isTv ? "chrome52" : ["chrome66", "safari14.1"],
       cssTarget: isTv ? "chrome52" : ["chrome66", "safari13"],
-      // 保持单一主样式表（`ios-duo` 与 `md3` 仍作为按需独立资产发射）：本地 WebView 资产无网络分包收益，
+      // 保持单一主样式表（`ios-duo` 仍作为按需独立资产发射）：本地 WebView 资产无网络分包收益，
       // 且 `cssCodeSplit: true` 会在进入设置页时并发插入 6 份 `<link rel="stylesheet">` 到已激活样式表之前，
       // 在 Android 12 / MIUI 13 旧版 WebView 触发样式重算与拦截并发闪退。
       cssCodeSplit: false,
@@ -767,7 +646,6 @@ export default defineConfig(({ mode, command }) => {
           : {
               manualChunks(id) {
                 if (id.includes("node_modules/hls.js")) return "hls";
-                if (id.includes("node_modules/@material/material-color-utilities")) return "mcu";
                 return undefined;
               },
             },

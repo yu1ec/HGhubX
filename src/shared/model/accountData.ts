@@ -554,7 +554,7 @@ export function useAccountData(initialGuest: GuestData, saveGuest: (data: GuestD
         const current = state.current!.data;
         if (current.dirtyHistory[id]?.at === row.at) {
           const dirtyHistory = { ...current.dirtyHistory }; delete dirtyHistory[id];
-          persist({ ...current, dirtyHistory }, true);
+          persist({ ...current, dirtyHistory }, { silent: true, historyOnly: true, defer: true });
         }
       }
     })();

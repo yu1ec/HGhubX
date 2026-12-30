@@ -2,6 +2,9 @@ import { useSyncExternalStore } from "react";
 import { tr } from "../shared/i18n";
 
 export const TV_PIN_KEY = "hghubx_tv_pin_v1";
+export const TV_PIN_RELOCK_KEY = "hghubx_tv_pin_relock_v1";
+export const TV_PIN_RELOCK_PRESETS = [0, 1, 5, 15, 30, 60] as const;
+export const TV_PIN_RELOCK_MAX_MINUTES = 240;
 
 type StoredPin = {
   version: 1;
@@ -10,9 +13,15 @@ type StoredPin = {
   hash: string;
 };
 
+type StoredRelock = {
+  version: 1;
+  minutes: number;
+};
+
 export type TvPinSnapshot = {
   enabled: boolean;
   locked: boolean;
+  relockMinutes: number;
 };
 
 const K = new Uint32Array([
@@ -121,24 +130,183 @@ function writeStoredPin(next: StoredPin): void {
   }
 }
 
+function normalizeRelockMinutes(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
+  return Math.min(TV_PIN_RELOCK_MAX_MINUTES, Math.max(0, Math.round(raw)));
+}
+
+function readStoredRelockMinutes(): number {
+  try {
+    const raw = localStorage.getItem(TV_PIN_RELOCK_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as Partial<StoredRelock>;
+    return normalizeRelockMinutes(parsed.minutes);
+  } catch {
+    return 0;
+  }
+}
+
+function writeStoredRelockMinutes(minutes: number): void {
+  const payload: StoredRelock = { version: 1, minutes };
+  const serialized = JSON.stringify(payload);
+  try {
+    localStorage.setItem(TV_PIN_RELOCK_KEY, serialized);
+    if (localStorage.getItem(TV_PIN_RELOCK_KEY) !== serialized) {
+      throw new Error("readback mismatch");
+    }
+  } catch {
+    throw new Error(tr("tv.failedToSaveLaunchPinCheck"));
+  }
+}
+
+function hasActiveMediaPlayback(): boolean {
+  if (typeof document === "undefined") return false;
+  const videos = document.querySelectorAll("video");
+  for (let i = 0; i < videos.length; i += 1) {
+    const video = videos[i];
+    if (!video.paused && !video.ended && (video.readyState >= 2 || video.hidden)) return true;
+  }
+  return false;
+}
+
+const IDLE_PLAYBACK_RECHECK_MS = 30_000;
+
 let stored = readStoredPin();
+let relockMinutes = readStoredRelockMinutes();
 let sessionUnlocked = !stored.enabled;
-let snapshot: TvPinSnapshot = { enabled: stored.enabled, locked: stored.enabled && !sessionUnlocked };
+let awayAt: number | null = null;
+let lastActivityAt = Date.now();
+let backgroundTimer: number | null = null;
+let idleTimer: number | null = null;
+let snapshot: TvPinSnapshot = {
+  enabled: stored.enabled,
+  locked: stored.enabled && !sessionUnlocked,
+  relockMinutes,
+};
 const listeners = new Set<() => void>();
+
+function clearBackgroundTimer() {
+  if (backgroundTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(backgroundTimer);
+  }
+  backgroundTimer = null;
+}
+
+function clearIdleTimer() {
+  if (idleTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(idleTimer);
+  }
+  idleTimer = null;
+}
+
+function scheduleIdleTimer() {
+  clearIdleTimer();
+  if (typeof window === "undefined") return;
+  if (!stored.enabled || !sessionUnlocked || relockMinutes <= 0) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  const delayMs = relockMinutes * 60_000;
+  const remaining = Math.max(250, lastActivityAt + delayMs - Date.now());
+  idleTimer = window.setTimeout(() => {
+    idleTimer = null;
+    if (!stored.enabled || !sessionUnlocked || relockMinutes <= 0) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (hasActiveMediaPlayback()) {
+      lastActivityAt = Date.now();
+      idleTimer = window.setTimeout(() => {
+        idleTimer = null;
+        scheduleIdleTimer();
+      }, IDLE_PLAYBACK_RECHECK_MS);
+      return;
+    }
+    if (Date.now() - lastActivityAt >= relockMinutes * 60_000) {
+      lockTvSession();
+    } else {
+      scheduleIdleTimer();
+    }
+  }, remaining);
+}
+
+function armAwayLock() {
+  if (!stored.enabled || !sessionUnlocked) return;
+  clearIdleTimer();
+  if (relockMinutes === 0) {
+    lockTvSession();
+    return;
+  }
+  if (awayAt === null) awayAt = Date.now();
+  clearBackgroundTimer();
+  if (typeof window !== "undefined") {
+    const remaining = Math.max(0, awayAt + relockMinutes * 60_000 - Date.now());
+    backgroundTimer = window.setTimeout(() => {
+      backgroundTimer = null;
+      if (!stored.enabled || !sessionUnlocked || awayAt === null) return;
+      if (Date.now() - awayAt >= relockMinutes * 60_000) {
+        lockTvSession();
+      }
+    }, remaining);
+  }
+}
+
+function handleReturnToForeground() {
+  clearBackgroundTimer();
+  if (!stored.enabled || !sessionUnlocked) {
+    awayAt = null;
+    return;
+  }
+  if (awayAt !== null) {
+    const elapsed = Date.now() - awayAt;
+    awayAt = null;
+    if (relockMinutes === 0 || elapsed >= relockMinutes * 60_000) {
+      lockTvSession();
+      return;
+    }
+  }
+  lastActivityAt = Date.now();
+  scheduleIdleTimer();
+}
 
 function emit() {
   const nextLocked = stored.enabled && !sessionUnlocked;
-  if (snapshot.enabled === stored.enabled && snapshot.locked === nextLocked) return;
-  snapshot = { enabled: stored.enabled, locked: nextLocked };
+  if (
+    snapshot.enabled === stored.enabled
+    && snapshot.locked === nextLocked
+    && snapshot.relockMinutes === relockMinutes
+  ) {
+    return;
+  }
+  snapshot = { enabled: stored.enabled, locked: nextLocked, relockMinutes };
   listeners.forEach(listener => listener());
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", event => {
-    if (event.key !== null && event.key !== TV_PIN_KEY) return;
-    stored = readStoredPin();
-    if (!stored.enabled) sessionUnlocked = true;
+    if (event.key === null || event.key === TV_PIN_KEY) {
+      stored = readStoredPin();
+      if (!stored.enabled) {
+        sessionUnlocked = true;
+        awayAt = null;
+        clearBackgroundTimer();
+        clearIdleTimer();
+      }
+    }
+    if (event.key === null || event.key === TV_PIN_RELOCK_KEY) {
+      relockMinutes = readStoredRelockMinutes();
+      scheduleIdleTimer();
+    }
     emit();
+  });
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) armAwayLock();
+      else handleReturnToForeground();
+    });
+  }
+  window.addEventListener("pagehide", () => { armAwayLock(); });
+  window.addEventListener("pageshow", () => {
+    if (typeof document === "undefined" || !document.hidden) handleReturnToForeground();
+  });
+  window.addEventListener("focus", () => {
+    if (typeof document === "undefined" || !document.hidden) handleReturnToForeground();
   });
 }
 
@@ -150,6 +318,10 @@ export function verifyTvPin(pin: string): boolean {
 export function unlockTvSession(pin: string): boolean {
   if (!verifyTvPin(pin)) return false;
   sessionUnlocked = true;
+  awayAt = null;
+  lastActivityAt = Date.now();
+  clearBackgroundTimer();
+  scheduleIdleTimer();
   emit();
   return true;
 }
@@ -157,7 +329,33 @@ export function unlockTvSession(pin: string): boolean {
 export function lockTvSession(): void {
   if (!stored.enabled) return;
   sessionUnlocked = false;
+  awayAt = null;
+  clearBackgroundTimer();
+  clearIdleTimer();
   emit();
+}
+
+export function notifyTvPinAppExit(): void {
+  armAwayLock();
+}
+
+export function touchTvPinActivity(): void {
+  if (!stored.enabled || !sessionUnlocked || relockMinutes <= 0) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  lastActivityAt = Date.now();
+  scheduleIdleTimer();
+}
+
+export function setTvPinRelockMinutes(minutes: number): number {
+  const clamped = normalizeRelockMinutes(minutes);
+  writeStoredRelockMinutes(clamped);
+  relockMinutes = clamped;
+  awayAt = null;
+  clearBackgroundTimer();
+  lastActivityAt = Date.now();
+  scheduleIdleTimer();
+  emit();
+  return clamped;
 }
 
 export function enableTvPin(pin: string): void {
@@ -167,6 +365,10 @@ export function enableTvPin(pin: string): void {
   writeStoredPin(next);
   stored = next;
   sessionUnlocked = true;
+  awayAt = null;
+  lastActivityAt = Date.now();
+  clearBackgroundTimer();
+  scheduleIdleTimer();
   emit();
 }
 
@@ -175,6 +377,9 @@ export function disableTvPin(): void {
   writeStoredPin(next);
   stored = next;
   sessionUnlocked = true;
+  awayAt = null;
+  clearBackgroundTimer();
+  clearIdleTimer();
   emit();
 }
 

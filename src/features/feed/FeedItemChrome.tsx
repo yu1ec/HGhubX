@@ -44,7 +44,7 @@ export function FeedEmpty({ active, onBack }: { active: boolean; onBack?: () => 
   return <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3" inert={!active || undefined} aria-hidden={!active || undefined}>
     <span className="text-[14px] text-white/70">{tr("feed.noPlayableItemsInCurrentList")}</span>
     <PreferenceStorageNotice className="mx-4 max-w-sm" />
-    {onBack && <Button onClick={onBack} className="min-h-11 rounded-full bg-white/10 px-5 text-white">{tr("common.back")}</Button>}
+    {onBack && <Button onClick={onBack} className="min-h-11 bg-white/10 px-5 text-white">{tr("common.back")}</Button>}
   </div>;
 }
 
@@ -55,8 +55,8 @@ export function FeedTagGatePending({ active, error, recoveryKey, onRetry }: {
     inert={!active || undefined} aria-hidden={!active || undefined}>
     {error ? <>
       <span className="text-[13px] text-white/70">{tr("feed.unableToLoadContentRightNow")}</span>
-      <Button onClick={onRetry} className="min-h-11 rounded-full bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
-      <ErrorRecoveryActions variant="overlay" siteAccessOnly error={error} onSiteAccessResolved={onRetry} recoveryKey={recoveryKey} />
+      <Button onClick={onRetry} className="min-h-11 bg-white/10 px-4 text-white">{tr("common.retry")}</Button>
+      <ErrorRecoveryActions variant="overlay" siteAccessOnly compact error={error} onSiteAccessResolved={onRetry} recoveryKey={recoveryKey} />
     </> : active && <Loader className="w-9 h-9 spinner" label={tr("feed.loadingContent")} />}
   </div>;
 }
@@ -194,9 +194,7 @@ const FeedItemChrome = memo(function FeedItemChrome({
               style={{
                 top: "calc(var(--sat, 0px) + 8px)",
                 paddingLeft: "calc(var(--sal, 0px) + 10px)",
-                paddingRight: topTools
-                  ? "calc(var(--feed-sar, var(--sar, 0px)) + 12px)"
-                  : "calc(var(--feed-sar, var(--sar, 0px)) + 164px)",
+                paddingRight: "calc(var(--feed-sar, var(--sar, 0px)) + 12px)",
               }}>
               <div className="flex items-center gap-2 flex-1 min-w-0 pointer-events-none">
                 <Button onClick={onBack} aria-label={tr("common.back")} className="hg-chip w-10 h-10 rounded-full flex items-center justify-center pressable elev-1 pointer-events-auto shrink-0"><IBack size={20} /></Button>
@@ -410,8 +408,8 @@ const FeedItemChrome = memo(function FeedItemChrome({
                 }}>
                 <PlaybackProgress clock={playbackClock} duration={duration} preview={legacyPct} previewStore={scrubPreview} active={progressActive} className="h-full rounded-full"
                   style={{
-                    background: scrubbing ? "var(--dyn-video-accent, #fff)" : "var(--dyn-video-accent-soft, rgba(255,255,255,.72))",
-                    boxShadow: scrubbing ? "0 0 10px var(--dyn-video-accent-glow, rgba(255,255,255,.55))" : "none",
+                    background: scrubbing ? "#fff" : "rgba(255,255,255,.72)",
+                    boxShadow: scrubbing ? "0 0 10px rgba(255,255,255,.55)" : "none",
                     transition: scrubbing ? "none" : "background-color .16s ease",
                   }} />
               </div>
@@ -420,9 +418,9 @@ const FeedItemChrome = memo(function FeedItemChrome({
                 style={{
                   width: scrubbing ? 14 : 7,
                   height: scrubbing ? 14 : 7,
-                  background: "var(--dyn-video-accent, #fff)",
+                  background: "#fff",
                   transform: "translate(-50%, -50%)",
-                  boxShadow: scrubbing ? "0 0 0 4px var(--dyn-video-accent-ring, rgba(255,255,255,.24)), 0 2px 8px rgba(0,0,0,.6)" : "0 0 8px rgba(0,0,0,.55)",
+                  boxShadow: scrubbing ? "0 0 0 4px rgba(255,255,255,.24), 0 2px 8px rgba(0,0,0,.6)" : "0 0 8px rgba(0,0,0,.55)",
                   transition: "width .14s ease, height .14s ease, box-shadow .14s ease, background-color .16s ease",
                 }} />
               {scrubbing && <ScrubTimePill previewStore={scrubPreview} fallbackPct={legacyPct} duration={duration} />}
@@ -463,7 +461,7 @@ const FeedItemChrome = memo(function FeedItemChrome({
       )}
       {isActive && !playbackDisabled && paused && !err && !scrubbing && (
         <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-          <Button type="button" aria-label={tr("settings.group.playback")} onClick={onTogglePlay}
+          <Button type="button" aria-label={tr("common.play")} onClick={onTogglePlay}
             className="w-[66px] h-[66px] rounded-full flex items-center justify-center pointer-events-auto pressable"
             style={{ background: "rgba(0,0,0,.64)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.14)" }}>
             <IPlayF size={28} className="hg-ink ml-0.5" />
@@ -476,11 +474,11 @@ const FeedItemChrome = memo(function FeedItemChrome({
         </div>
       )}
       {isActive && err && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center pb-[18%] px-4 pointer-events-none">
-          <div className="max-w-[min(320px,calc(100vw-32px))] rounded-[22px] px-6 py-5 flex flex-col items-center gap-3 text-[14px] text-white/95 border border-white/15 shadow-2xl pointer-events-auto" style={{ background: "rgba(24,24,28,.92)" }}>
+        <div className="absolute inset-0 z-20 flex items-center justify-center pb-[22%] px-4 max-[479px]:pr-[68px] pointer-events-none">
+          <div className="w-full max-w-[min(320px,calc(100vw-32px))] max-[479px]:max-w-[288px] rounded-[20px] p-4 sm:p-6 flex flex-col items-center gap-3 text-[14px] text-white/95 border border-white/15 shadow-lg pointer-events-auto" style={{ background: "rgba(24,24,28,.92)" }}>
             <span className="font-semibold">{tr("feed.videoTemporarilyUnavailable")}</span>
             <span className="text-[12px] text-white/75 max-w-[268px] leading-relaxed text-center break-words">{err}</span>
-            <Button className="mt-1 w-full min-h-10 px-6 rounded-full bg-white text-[#191919] text-[13.5px] font-semibold pressable" onClick={onRetryStream}>{tr("common.retry")}</Button>
+            <Button className="mt-1 w-full min-h-[44px] px-6 bg-white text-[#191919] text-[13.5px] font-semibold pressable" onClick={onRetryStream}>{tr("common.retry")}</Button>
             <ErrorRecoveryActions variant="overlay" error={err} onRetry={onSiteAccessResolved}
               onSiteAccessResolved={onSiteAccessResolved} recoveryKey={recoveryKey} />
           </div>

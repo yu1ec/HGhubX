@@ -6,6 +6,34 @@ const AXIS_LOCK_DISTANCE = 10;
 const AXIS_RATIO = 1.35;
 const CLICK_SUPPRESS_MS = 360;
 
+/** Dedicated horizontal scroll strips that should always own horizontal gestures. */
+export function isHorizontalScrollStrip(el: HTMLElement): boolean {
+  const cls = el.classList;
+  return (
+    cls.contains("scroll-x")
+    || cls.contains("ios-shelf-rail")
+    || cls.contains("ios-channel-tab-strip")
+    || cls.contains("current-video-tags")
+  );
+}
+
+function hasHorizontalScrollAncestor(target: Element, boundary: HTMLElement): boolean {
+  let node: Element | null = target;
+  while (node && node !== boundary) {
+    if (node instanceof HTMLElement) {
+      if (node.hasAttribute("data-tab-swipe-ignore") || isHorizontalScrollStrip(node)) {
+        return true;
+      }
+      if (!node.classList.contains("scroll-y") && node.scrollWidth > node.clientWidth + 1) {
+        const ox = getComputedStyle(node).overflowX;
+        if (ox === "auto" || ox === "scroll") return true;
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 type TabSwipeOptions<T extends HTMLElement> = {
   rootRef: RefObject<T | null>;
   tabIndex: number;
@@ -56,6 +84,12 @@ export function useTabSwipe<T extends HTMLElement>({
     current.current.onTabChange(next);
   };
 
+  const isIgnoredTarget = (target: EventTarget | null, boundary: HTMLElement | null) => {
+    if (!(target instanceof Element)) return true;
+    if (target.closest(current.current.ignoreSelector)) return true;
+    return Boolean(boundary && hasHorizontalScrollAncestor(target, boundary));
+  };
+
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
@@ -66,8 +100,6 @@ export function useTabSwipe<T extends HTMLElement>({
       }
       return cachedEdgeHost;
     };
-    const canStart = (target: EventTarget | null) => target instanceof Element &&
-      !target.closest(current.current.ignoreSelector);
 
     let moveAttached = false;
     const detachMove = () => {
@@ -87,7 +119,7 @@ export function useTabSwipe<T extends HTMLElement>({
         return;
       }
       const touch = event.touches[0];
-      if (!canStart(event.target)) {
+      if (isIgnoredTarget(event.target, root)) {
         touchStart.current = null;
         detachMove();
         return;
@@ -153,7 +185,7 @@ export function useTabSwipe<T extends HTMLElement>({
   const onPointerDown = (event: ReactPointerEvent<T>) => {
     clearClickSuppression();
     if (current.current.tabCount <= 1 || event.pointerType === "touch" || !event.isPrimary || event.button !== 0) return;
-    if (!(event.target instanceof Element) || event.target.closest(current.current.ignoreSelector)) return;
+    if (isIgnoredTarget(event.target, event.currentTarget)) return;
     pointerStart.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
   };
   const onPointerUp = (event: ReactPointerEvent<T>) => {

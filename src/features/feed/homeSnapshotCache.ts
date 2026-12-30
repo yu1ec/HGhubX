@@ -9,7 +9,7 @@ export type HomeSnapshot = {
   savedAt: number;
 };
 
-const MAX_HOME_SNAPSHOTS = 4;
+const MAX_HOME_SNAPSHOTS = 12;
 const HOME_SNAPSHOT_TTL_MS = 5 * 60_000;
 const cache = new Map<string, HomeSnapshot>();
 let listenerBound = false;
@@ -17,7 +17,9 @@ let listenerBound = false;
 function bindClearListener(): void {
   if (listenerBound || typeof window === "undefined") return;
   listenerBound = true;
-  window.addEventListener("hg:home-cache-clear", () => cache.clear());
+  const clearAll = () => cache.clear();
+  window.addEventListener("hg:home-cache-clear", clearAll);
+  window.addEventListener("hg:proxy-changed", clearAll);
 }
 
 export function readHomeSnapshot(key: string): HomeSnapshot | null {

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../shared/api/api";
 import { N_, tr } from "../shared/i18n";
+import { IPlayF, IStar, IStarF } from "../shared/ui/icons";
 import { useContentPreferences } from "../shared/model/contentPreferences";
 import type { Detail } from "../shared/api/types";
 import type { TvContent, TvProgress } from "./model";
@@ -239,6 +240,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
             <div className="tv-detail-copy">
               <h1>{item.title}</h1>
               <p className="tv-detail-meta">
+                {item.score ? <IStarF /> : null}
                 {item.score ? tr("tv.pts", item.score.toFixed(1), partsSummary) : partsSummary}
               </p>
               {item.description && (
@@ -256,6 +258,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                   disabled={!firstPart || !allowPlayback}
                   onClick={() => firstPart && allowPlayback && onPlay(item, firstPart, resumeSeconds)}
                 >
+                  <IPlayF />
                   {!allowPlayback
                     ? tr("feed.playbackUnavailable2")
                     : resumeSeconds > 0 || nextPart
@@ -270,6 +273,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                   disabled={!displayed || favoritePending}
                   onClick={() => void toggleFavorite()}
                 >
+                  {favorite ? <IStarF /> : <IStar />}
                   {favorite ? tr("account.unfavorite") : tr("common.favorite")}
                 </button>
                 {seasonDetail && (
@@ -331,6 +335,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
               <h2>{content.kind === "post" ? tr("posts.videoParts") : tr("tv.episodes")}</h2>
               <div className="tv-detail-episode-grid" data-tv-region="detail-episodes" data-tv-columns="5">
                 {parts.map(part => {
+                  const lastWatched = resumable && progress!.part === part.id;
                   const partResume = progress?.key === key && progress.part === part.id
                     && !(part.duration && part.duration > 0 && progress.seconds >= Math.max(1, part.duration - 3))
                     ? progress.seconds
@@ -340,6 +345,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                       key={part.id}
                       data-tv-focus={`detail:${key}:part:${part.id}`}
                       title={part.label}
+                      data-last-watched={lastWatched || undefined}
                       aria-disabled={!allowPlayback || undefined}
                       className={!allowPlayback ? "tv-episode-disabled" : undefined}
                       onClick={() => {
@@ -348,7 +354,7 @@ export default function DetailPage({ content, sourceKey, progress, favorite, onF
                       }}
                     >
                       <span>{part.label}</span>
-                      {resumable && progress!.part === part.id ? <small>{tr("tv.lastWatched")}</small> : null}
+                      {lastWatched ? <small>{tr("tv.lastWatched")}</small> : null}
                     </button>
                   );
                 })}

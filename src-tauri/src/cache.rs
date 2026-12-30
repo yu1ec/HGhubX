@@ -672,6 +672,7 @@ pub async fn clear_all(webview: &tauri::Webview) -> Result<CacheClearReport, Str
     crate::media::clear_caches();
     crate::source::browser_fetch::clear_all(Some(&app));
     crate::source::clearance::clear_transient_routing_all();
+    crate::source::icon::clear_all();
     let cache_dir = app.path().app_cache_dir().ok();
 
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]

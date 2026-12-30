@@ -1,20 +1,39 @@
 import { Button, Form, Input, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Sheet } from "../../shared/ui/ios/overlays";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from "react";
 import { api, fmt, isMobile } from "../../shared/api/api";
 import { isPostCard, isPostsOnlyCapabilities, shouldDefaultSearchToPosts } from "../../shared/api/cardKind";
 import { isSiteAccessError } from "../../shared/api/errorFormat";
 import type { HotSearchVideo, Post, RankItem, VideoCard } from "../../shared/api/types";
 import { buildCardOpenPage } from "../../shared/model/cardOpen";
 import { useAccountScope, useNavigationActions, useNavigationStack, useSearchHistory, useSourceState, useToast } from "../../shared/model/store";
+import {
+  blurMobileSearchDockInput,
+  clearMobileSearchDockRegistration,
+  focusMobileSearchDockInput,
+  syncMobileSearchDock,
+  useMobileSearchDockHosted,
+  type MobileSearchDockActions,
+} from "../../shared/model/mobileSearchDock";
 import { blockReason as evaluateBlockReason, useContentPreferences } from "../../shared/model/contentPreferences";
-import { organizationEntry } from "../../shared/model/sourceOrganization";
+import { groupIdsOf, organizationEntry, sourceDisplayName } from "../../shared/model/sourceOrganization";
 import { useSourceOrganization } from "../../shared/model/useSourceOrganization";
-import { readRecentSourceIds, RECENT_SOURCES_CHANGED_EVENT, STORAGE_KEYS } from "../../shared/storage/storage";
+import {
+  readRecentSourceIds,
+  readSearchScope,
+  readSearchViewMode,
+  RECENT_SOURCES_CHANGED_EVENT,
+  STORAGE_KEYS,
+  writeSearchScope,
+  writeSearchViewMode,
+  type CrossSearchViewMode,
+} from "../../shared/storage/storage";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
+import { cardEpisodeLabel } from "../../shared/lib/episodeDisplay";
 import { MediaCard, Masonry, RankRow, VirtualMediaGrid, type RankRowItem } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
-import { Empty, PosterGridSkeleton } from "../../shared/ui/ui";
+import { DialogHeader, Empty, PosterGridSkeleton } from "../../shared/ui/ui";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
@@ -26,12 +45,13 @@ import {
   type CrossSearchScope,
   type CrossSearchVideoItem,
 } from "./useCrossSourceSearch";
+import { CrossSourceResults } from "./CrossSourceResults";
 import { useRankings, type RankKind } from "./useRankings";
 import { SearchTags } from "./SearchTags";
 import { SearchAuthors } from "../authors/SearchAuthors";
 import { SearchHistory } from "./SearchHistory";
 import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
-import { IBack, IChevR, IClose, IFireF, IPlayF, IRefresh, ISearch, ITrophy } from "../../shared/ui/icons";
+import { IBack, ICheck, IChevR, IClose, IFilter, IFireF, ILayers, IPin, IPlayF, IRefresh, ISearch, ITag, ITrophy } from "../../shared/ui/icons";
 import { tr, N_ } from "../../shared/i18n";
 
 const SEARCH_COUNT_SENTINEL = "\x1e__HG_COUNT__\x1e";
@@ -44,9 +64,15 @@ function renderSearchLoadedSummary(keyword: string, count: number, total: number
 }
 
 const getSearchPostKey = (post: Post) => post.id;
-const getCrossVideoKey = (item: CrossSearchVideoItem) => item.key;
-const getCrossPostKey = (item: CrossSearchPostItem) => item.key;
 const BROWSER_SEARCH_STAY_MS = 450;
+const INLINE_GROUP_PILL_LIMIT = 4;
+
+type ScopeOption = {
+  value: CrossSearchScope;
+  label: string;
+  count: number | null;
+  kind: "current" | "all" | "pinned" | "group";
+};
 
 export default function Search({ active, wide }: { active: boolean; wide: boolean }) {
   const { push, activateSourceAndPush } = useNavigationActions();
@@ -61,10 +87,16 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const { preferences } = useContentPreferences();
   const organization = useSourceOrganization();
   const [recentIds, setRecentIds] = useState<string[]>(() => readRecentSourceIds());
-  const [searchScope, setSearchScope] = useState<CrossSearchScope>("current");
+  const [searchScope, setSearchScope] = useState<CrossSearchScope>(() => readSearchScope());
+  const [crossViewMode, setCrossViewMode] = useState<CrossSearchViewMode>(() => readSearchViewMode());
+  const [groupSheetOpen, setGroupSheetOpen] = useState(false);
   const [resultSourceFilter, setResultSourceFilter] = useState<string>("all");
   const crossSearch = useCrossSourceSearch();
   const switchingSearchRef = useRef(false);
+  const handleChangeCrossViewMode = useCallback((mode: CrossSearchViewMode) => {
+    setCrossViewMode(mode);
+    writeSearchViewMode(mode);
+  }, []);
   useEffect(() => {
     const refresh = () => setRecentIds(readRecentSourceIds());
     const onStorage = (event: StorageEvent) => {
@@ -85,26 +117,50 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     () => installedSources.filter((src) => src.capabilities.search && (src.id === activeSource?.id || !organizationEntry(organization, src.id).archived)),
     [installedSources, organization, activeSource?.id],
   );
-  const scopeOptions = useMemo(() => {
-    if (searchableNonArchived.length < 2) return [];
-    const options: { value: CrossSearchScope; label: string }[] = [
-      { value: "current", label: tr("search.scopeCurrentSource") },
-      { value: "frequent", label: tr("search.scopeFrequentSources") },
-    ];
-    const pinnedCount = searchableNonArchived.filter((src) => organizationEntry(organization, src.id).pinned).length;
-    if (pinnedCount >= 2) {
-      options.push({ value: "pinned", label: tr("search.scopePinnedSources") });
+  const { scopeOptions, baseScopes, groupScopes } = useMemo(() => {
+    if (searchableNonArchived.length < 2) {
+      return { scopeOptions: [] as ScopeOption[], baseScopes: [] as ScopeOption[], groupScopes: [] as ScopeOption[] };
     }
-    for (const group of organization.groups) {
-      const groupCount = searchableNonArchived.filter((src) => organizationEntry(organization, src.id).groupId === group.id).length;
-      if (groupCount >= 2) {
-        options.push({ value: group.id, label: group.name });
+    const base: ScopeOption[] = [
+      { value: "current", label: tr("search.scopeCurrentSource"), count: null, kind: "current" },
+      { value: "all", label: tr("search.scopeAllSources"), count: searchableNonArchived.length, kind: "all" },
+    ];
+    let pinnedCount = 0;
+    const groupCounts = new Map<string, number>();
+    for (const src of searchableNonArchived) {
+      const entry = organizationEntry(organization, src.id);
+      if (entry.pinned) pinnedCount++;
+      for (const id of groupIdsOf(entry)) {
+        groupCounts.set(id, (groupCounts.get(id) ?? 0) + 1);
       }
     }
-    return options;
+    if (pinnedCount >= 1 && pinnedCount < searchableNonArchived.length) {
+      base.push({ value: "pinned", label: tr("search.scopePinnedSources"), count: pinnedCount, kind: "pinned" });
+    }
+    const groups: ScopeOption[] = [];
+    for (const group of organization.groups) {
+      const groupCount = groupCounts.get(group.id) ?? 0;
+      if (groupCount >= 1) {
+        groups.push({ value: group.id, label: group.name, count: groupCount, kind: "group" });
+      }
+    }
+    return { scopeOptions: [...base, ...groups], baseScopes: base, groupScopes: groups };
   }, [searchableNonArchived, organization]);
   const effectiveSearchScope: CrossSearchScope =
     scopeOptions.some((opt) => opt.value === searchScope) ? searchScope : "current";
+  const activeScopeOption = useMemo(
+    () => scopeOptions.find((opt) => opt.value === effectiveSearchScope) ?? null,
+    [scopeOptions, effectiveSearchScope],
+  );
+  const visibleInlineGroups = useMemo(() => {
+    if (groupScopes.length <= INLINE_GROUP_PILL_LIMIT) return groupScopes;
+    const top = groupScopes.slice(0, INLINE_GROUP_PILL_LIMIT);
+    if (activeScopeOption?.kind === "group" && !top.some((g) => g.value === activeScopeOption.value)) {
+      return [activeScopeOption, ...top.slice(0, INLINE_GROUP_PILL_LIMIT - 1)];
+    }
+    return top;
+  }, [groupScopes, activeScopeOption]);
+  const hasMoreGroups = groupScopes.length > INLINE_GROUP_PILL_LIMIT;
   const isCrossMode = effectiveSearchScope !== "current";
   const postsOnlySource = isPostsOnlyCapabilities(capabilities);
   const defaultTab: "video" | "post" = shouldDefaultSearchToPosts(capabilities, activeSource) ? "post" : "video";
@@ -120,6 +176,14 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   const [submitted, setSubmitted] = useState("");
   const [tab, setTab] = useState<"video" | "post">(() => defaultTab);
   const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
+  const handleSearchScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const next = e.currentTarget.scrollTop > 4;
+    if (scrolledRef.current !== next) {
+      scrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
   const results = useSearchResults();
   const { result, request, loading, error: err } = results;
   const items = result?.kind === "video" ? result.items as VideoCard[] : [];
@@ -180,7 +244,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   /* 移动端进入搜索页不自动聚焦：iOS 会立刻弹键盘遮住内容（#20）。
      桌面端没有软键盘，聚焦便于直接打字。 */
   useEffect(() => {
-    if (active && !isMobile) inputRef.current?.focus();
+    if (active && !isMobile) inputRef.current?.focus({ preventScroll: true });
   }, [active]);
 
   const refreshHot = useCallback(async () => {
@@ -259,10 +323,14 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   };
 
   const selectSearchScope = (nextScope: CrossSearchScope) => {
+    setGroupSheetOpen(false);
+    if (nextScope === effectiveSearchScope && nextScope === searchScope) return;
     const nextTab: "video" | "post" = nextScope === "current"
       ? (postsOnlySource ? "post" : !capabilities.posts ? "video" : tab)
       : (hasAnyCrossPostSource ? tab : "video");
     setSearchScope(nextScope);
+    writeSearchScope(nextScope);
+    setGroupSheetOpen(false);
     if (nextTab !== tab) setTab(nextTab);
     setResultSourceFilter("all");
     if (!submitted) return;
@@ -292,6 +360,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     }
   };
 
+  const dockHosted = isMobile && useMobileSearchDockHosted();
   const resetSearch = (focus = true) => {
     results.clear();
     crossSearch.clear();
@@ -299,8 +368,13 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     setSubmitted("");
     setResultSourceFilter("all");
     setTab(isCrossMode ? "video" : defaultTab);
-    if (focus) inputRef.current?.focus();
-    else inputRef.current?.blur();
+    if (dockHosted) {
+      if (focus) focusMobileSearchDockInput();
+      else blurMobileSearchDockInput();
+    } else {
+      if (focus) inputRef.current?.focus({ preventScroll: true });
+      else inputRef.current?.blur();
+    }
     scrollRef.current?.scrollTo({ top: 0 });
   };
   resetSearchRef.current = resetSearch;
@@ -375,36 +449,66 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     </ol>
   ) : null;
 
+  const crossScopedVideos = useMemo(() => {
+    if (!isCrossMode) return [];
+    return resultSourceFilter === "all"
+      ? crossSearch.state.videos
+      : crossSearch.state.videos.filter((item) => item.sourceId === resultSourceFilter);
+  }, [isCrossMode, crossSearch.state.videos, resultSourceFilter]);
+  const crossScopedPosts = useMemo(() => {
+    if (!isCrossMode) return [];
+    return resultSourceFilter === "all"
+      ? crossSearch.state.posts
+      : crossSearch.state.posts.filter((item) => item.sourceId === resultSourceFilter);
+  }, [isCrossMode, crossSearch.state.posts, resultSourceFilter]);
   const crossVisibleVideos = useMemo(() => {
     if (!isCrossMode) return [];
-    return crossSearch.state.videos.filter((item) =>
-      (resultSourceFilter === "all" || item.sourceId === resultSourceFilter)
-      && !evaluateBlockReason(item.video.tags, preferences),
-    );
-  }, [isCrossMode, crossSearch.state.videos, resultSourceFilter, preferences]);
+    return crossScopedVideos.filter((item) => !evaluateBlockReason(item.video.tags, preferences));
+  }, [isCrossMode, crossScopedVideos, preferences]);
   const crossVisiblePosts = useMemo(() => {
     if (!isCrossMode) return [];
-    return crossSearch.state.posts.filter((item) =>
-      (resultSourceFilter === "all" || item.sourceId === resultSourceFilter)
-      && !evaluateBlockReason(item.post.tags, preferences),
-    );
-  }, [isCrossMode, crossSearch.state.posts, resultSourceFilter, preferences]);
+    return crossScopedPosts.filter((item) => !evaluateBlockReason(item.post.tags, preferences));
+  }, [isCrossMode, crossScopedPosts, preferences]);
+  const crossVisibleCounts = useMemo(() => {
+    if (!isCrossMode) return { total: 0, bySource: new Map<string, number>() };
+    const bySource = new Map<string, number>();
+    let total = 0;
+    if (tab === "post") {
+      for (const item of crossSearch.state.posts) {
+        if (evaluateBlockReason(item.post.tags, preferences)) continue;
+        total += 1;
+        bySource.set(item.sourceId, (bySource.get(item.sourceId) ?? 0) + 1);
+      }
+    } else {
+      for (const item of crossSearch.state.videos) {
+        if (evaluateBlockReason(item.video.tags, preferences)) continue;
+        total += 1;
+        bySource.set(item.sourceId, (bySource.get(item.sourceId) ?? 0) + 1);
+      }
+    }
+    return { total, bySource };
+  }, [isCrossMode, tab, crossSearch.state.posts, crossSearch.state.videos, preferences]);
   const crossCount = tab === "post" ? crossVisiblePosts.length : crossVisibleVideos.length;
-  const crossStateRef = useRef({ crossVisibleVideos, crossVisiblePosts, activeSourceId: activeSource?.id, submitted });
-  crossStateRef.current = { crossVisibleVideos, crossVisiblePosts, activeSourceId: activeSource?.id, submitted };
+  const crossScopedCount = tab === "post" ? crossScopedPosts.length : crossScopedVideos.length;
+  const crossShownVideosRef = useRef<CrossSearchVideoItem[]>(crossVisibleVideos);
+  const crossShownPostsRef = useRef<CrossSearchPostItem[]>(crossVisiblePosts);
+  const crossStateRef = useRef({ crossScopedVideos, crossScopedPosts, activeSourceId: activeSource?.id, submitted });
+  crossStateRef.current = { crossScopedVideos, crossScopedPosts, activeSourceId: activeSource?.id, submitted };
   const handleOpenCrossVideoKey = useCallback((key: string) => {
     const cur = crossStateRef.current;
-    const item = cur.crossVisibleVideos.find((row) => row.key === key);
+    const item = cur.crossScopedVideos.find((row) => row.key === key);
     if (!item) return;
     let page: { kind: "post"; id: number } | { kind: "feed"; videoIds: number[]; index: number; title: string };
     if (isPostCard(item.video)) {
       page = { kind: "post" as const, id: item.video.id };
     } else {
-      const sameSourceIds = cur.crossVisibleVideos
+      const shownPool = crossShownVideosRef.current.length ? crossShownVideosRef.current : cur.crossScopedVideos;
+      const sameSourceIds = shownPool
         .filter((row) => row.sourceId === item.sourceId && !isPostCard(row.video))
         .map((row) => row.video.id);
-      const index = Math.max(0, sameSourceIds.indexOf(item.video.id));
-      page = { kind: "feed" as const, videoIds: sameSourceIds, index, title: tr("common.searchWithValue", cur.submitted) };
+      const list = sameSourceIds.includes(item.video.id) ? sameSourceIds : [item.video.id, ...sameSourceIds];
+      const index = Math.max(0, list.indexOf(item.video.id));
+      page = { kind: "feed" as const, videoIds: list, index, title: tr("common.searchWithValue", cur.submitted) };
     }
     if (item.sourceId === cur.activeSourceId) {
       push(page);
@@ -419,7 +523,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
   }, [push, activateSourceAndPush, toast]);
   const handleOpenCrossPostKey = useCallback((key: string) => {
     const cur = crossStateRef.current;
-    const item = cur.crossVisiblePosts.find((row) => row.key === key);
+    const item = cur.crossScopedPosts.find((row) => row.key === key);
     if (!item) return;
     const page = { kind: "post" as const, id: item.post.id };
     if (item.sourceId === cur.activeSourceId) {
@@ -459,12 +563,42 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         cover={item.video.cover}
         coverFallbacks={item.video.cover_fallbacks}
         score={item.video.score}
-        badge={item.video.is_finished ? tr("account.allEps", item.video.episode_count) : tr("account.updatedToEp", item.video.episode_count)}
+        badge={cardEpisodeLabel(item.video)}
         subtitle={item.video.tags?.slice(0, 2).join(" · ")}
         onOpenKey={handleOpenCrossVideoKey}
       />
     );
   }, [resultSourceFilter, handleOpenCrossVideoKey]);
+  const renderCrossVideoCardNoTag = useCallback((item: CrossSearchVideoItem) => {
+    if (isPostCard(item.video)) {
+      return (
+        <MediaCard
+          itemKey={item.key}
+          coverSourceId={item.sourceId}
+          title={item.video.title}
+          cover={item.video.cover}
+          coverFallbacks={item.video.cover_fallbacks}
+          coverRole="post"
+          badge={tr("common.posts")}
+          subtitle={item.video.tags?.slice(0, 2).join(" · ") || tr("common.views", fmt(item.video.hot))}
+          onOpenKey={handleOpenCrossVideoKey}
+        />
+      );
+    }
+    return (
+      <MediaCard
+        itemKey={item.key}
+        coverSourceId={item.sourceId}
+        title={item.video.title}
+        cover={item.video.cover}
+        coverFallbacks={item.video.cover_fallbacks}
+        score={item.video.score}
+        badge={cardEpisodeLabel(item.video)}
+        subtitle={item.video.tags?.slice(0, 2).join(" · ")}
+        onOpenKey={handleOpenCrossVideoKey}
+      />
+    );
+  }, [handleOpenCrossVideoKey]);
   const renderCrossPostCard = useCallback((item: CrossSearchPostItem) => (
     <MediaCard
       itemKey={item.key}
@@ -478,6 +612,70 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
       onOpenKey={handleOpenCrossPostKey}
     />
   ), [resultSourceFilter, handleOpenCrossPostKey]);
+  const renderCrossPostCardNoTag = useCallback((item: CrossSearchPostItem) => (
+    <MediaCard
+      itemKey={item.key}
+      coverSourceId={item.sourceId}
+      title={item.post.title}
+      cover={item.post.cover}
+      coverFallbacks={item.post.cover_fallbacks}
+      coverRole="post"
+      subtitle={tr("common.views", fmt(item.post.hot))}
+      onOpenKey={handleOpenCrossPostKey}
+    />
+  ), [handleOpenCrossPostKey]);
+
+  const searchPlaceholder = useMemo(() => {
+    if (isCrossMode && activeScopeOption) {
+      if (activeScopeOption.kind === "all") {
+        return tr("search.placeholderAllSources", activeScopeOption.count ?? searchableNonArchived.length);
+      }
+      if (activeScopeOption.kind === "pinned") {
+        return tr("search.placeholderPinnedSources", activeScopeOption.count ?? 0);
+      }
+      if (activeScopeOption.kind === "group") {
+        return tr("search.placeholderGroupSources", activeScopeOption.label, activeScopeOption.count ?? 0);
+      }
+    }
+    return postsOnlySource && !isCrossMode
+      ? tr("search.searchWithValue", tr("common.posts"))
+      : capabilities.posts
+        ? tr("search.searchVideosPostsTags")
+        : tr("search.searchVideosTags");
+  }, [isCrossMode, activeScopeOption, searchableNonArchived.length, postsOnlySource, capabilities.posts]);
+
+  const activeSourceLabel = activeSource ? sourceDisplayName(activeSource, organization) : "";
+  const dockHandlersRef = useRef({
+    onChange: (_value: string) => {},
+    onSubmit: (_value: string) => {},
+    onClear: () => {},
+  });
+  dockHandlersRef.current = {
+    onChange: (next: string) => {
+      setQ(next);
+      if (!next && submitted) {
+        setSubmitted("");
+        setResultSourceFilter("all");
+        results.clear();
+        crossSearch.clear();
+      }
+    },
+    onSubmit: (value: string) => submit(value),
+    onClear: () => resetSearch(true),
+  };
+  const dockActions = useMemo<MobileSearchDockActions>(() => ({
+    onChange: (value) => dockHandlersRef.current.onChange(value),
+    onSubmit: (value) => dockHandlersRef.current.onSubmit(value),
+    onClear: () => dockHandlersRef.current.onClear(),
+  }), []);
+  useLayoutEffect(() => {
+    if (!dockHosted) {
+      clearMobileSearchDockRegistration(dockActions);
+      return;
+    }
+    syncMobileSearchDock({ query: q, submitted, placeholder: searchPlaceholder }, dockActions);
+  }, [dockHosted, q, submitted, searchPlaceholder, dockActions]);
+  useEffect(() => () => clearMobileSearchDockRegistration(dockActions), [dockActions]);
 
   const canAutoLoad = Boolean(
     !isCrossMode && active && submitted && result && result.keyword === submitted && result.kind === tab
@@ -492,63 +690,128 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
     rootMargin: "300px",
   });
 
+  const minimalDockedQueryHeading = dockHosted && querying && scopeOptions.length <= 1;
+
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
-      <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""}`}>
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="ios-page-title">{tr("common.search")}</h1>
-          {isMobile && <ActiveSourcePill />}
-        </div>
-        {/* 搜索栏 */}
-        <div className="mt-3.5 flex items-center gap-2.5">
-          <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"
-            onSubmit={(e) => { e.preventDefault(); submit(q); }}>
-            <ISearch size={17} className="text-mut shrink-0" />
-            <Input aria-label={postsOnlySource && !isCrossMode ? tr("search.searchWithValue", tr("common.posts")) : capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")} ref={inputRef} value={q}
-              onChange={(e) => {
-                const next = e.target.value;
-                setQ(next);
-                if (!next && submitted) { setSubmitted(""); setResultSourceFilter("all"); results.clear(); crossSearch.clear(); }
-              }}
-              placeholder={postsOnlySource && !isCrossMode ? tr("search.searchWithValue", tr("common.posts")) : capabilities.posts ? tr("search.searchVideosPostsTags") : tr("search.searchVideosTags")}
-              className={`flex-1 min-w-0 bg-transparent ${isMobile ? "text-[16px]" : "text-[16px] sm:text-[14px]"} text-on placeholder-dim outline-none`} />
-            {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
-          </Form>
-          {isMobile && capabilities.catalog.rankings && (
-            <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("app.rankings")}
-              className="ios-icon-button ios-search-shortcut">
-              <ITrophy size={19} />
-            </Button>
-          )}
-        </div>
+      <div className={`ios-page-heading shrink-0 ${scrolled ? "is-scrolled" : ""} ${minimalDockedQueryHeading ? "is-dock-query-minimal" : ""}`}>
+        {!(isMobile && querying) && (
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="ios-page-title">{tr("common.search")}</h1>
+            {isMobile && (
+              <div className="flex items-center gap-2 shrink-0">
+                {dockHosted && capabilities.catalog.rankings && (
+                  <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("app.rankings")}
+                    className="ios-icon-button ios-search-shortcut is-header-action">
+                    <ITrophy size={18} />
+                  </Button>
+                )}
+                <ActiveSourcePill />
+              </div>
+            )}
+          </div>
+        )}
+        {/* 搜索栏（直板移动端由底部变形液态玻璃搜索胶囊承接，避免顶底双搜索栏重复） */}
+        {!dockHosted && (
+          <div className={`${isMobile && querying ? "mt-1" : "mt-3.5"} flex items-center gap-2.5`}>
+            <Form className="ios-search-form flex-1 min-w-0 flex items-center gap-2"
+              onSubmit={(e) => { e.preventDefault(); submit(q); }}>
+              <ISearch size={17} className="text-mut shrink-0" />
+              <Input aria-label={searchPlaceholder} ref={inputRef} value={q}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setQ(next);
+                  if (!next && submitted) { setSubmitted(""); setResultSourceFilter("all"); results.clear(); crossSearch.clear(); }
+                }}
+                placeholder={searchPlaceholder}
+                className={`flex-1 min-w-0 bg-transparent ${isMobile ? "text-[16px]" : "text-[16px] sm:text-[14px]"} text-on placeholder-dim outline-none`} />
+              {(q || submitted) && <Button aria-label={tr("common.clearSearch")} type="button" onClick={() => resetSearch()} className="ios-icon-button ios-search-clear"><IClose size={16} /></Button>}
+            </Form>
+            {isMobile && capabilities.catalog.rankings && (
+              <Button onClick={() => push({ kind: "ranks" })} aria-label={tr("app.rankings")}
+                className="ios-icon-button ios-search-shortcut">
+                <ITrophy size={19} />
+              </Button>
+            )}
+          </div>
+        )}
         {scopeOptions.length > 1 && (
-          <div role="group" aria-label={tr("search.searchScope")} className="mt-2.5 flex items-center gap-1.5 scroll-x pb-0.5">
-            {scopeOptions.map((opt) => (
+          <div
+            role="group"
+            aria-label={tr("search.searchScope")}
+            data-tab-swipe-ignore=""
+            className={`ios-search-scope-strip ${dockHosted ? (querying ? "mt-1" : "mt-2.5") : "mt-2"} flex items-center gap-1.5 scroll-x pb-0.5`}
+          >
+            {baseScopes.map((opt) => (
               <Button
                 key={opt.value}
                 type="button"
+                title={opt.label}
                 aria-pressed={effectiveSearchScope === opt.value}
                 onClick={() => selectSearchScope(opt.value)}
                 className={
                   isMobile
-                    ? "ios-filter-pill is-toolbar-action min-h-9 px-3.5 text-[12.5px] shrink-0 whitespace-nowrap"
-                    : "ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap"
+                    ? "ios-filter-pill ios-scope-pill is-toolbar-action px-3 text-[12.5px] shrink-0 whitespace-nowrap"
+                    : "ios-filter-pill ios-scope-pill is-compact shrink-0 whitespace-nowrap"
                 }
               >
-                {opt.label}
+                {opt.kind === "all" && <ILayers size={13} className="shrink-0" />}
+                {opt.kind === "pinned" && <IPin size={13} className="shrink-0" />}
+                <span>{opt.label}</span>
+                {opt.count !== null && <span className="ios-scope-count">{opt.count}</span>}
               </Button>
             ))}
+            {groupScopes.length > 0 && <span className="ios-scope-divider" aria-hidden="true" />}
+            {visibleInlineGroups.map((opt) => (
+              <Button
+                key={opt.value}
+                type="button"
+                title={opt.label}
+                aria-pressed={effectiveSearchScope === opt.value}
+                onClick={() => selectSearchScope(opt.value)}
+                className={
+                  isMobile
+                    ? "ios-filter-pill ios-scope-pill is-toolbar-action px-3 text-[12.5px] shrink-0 whitespace-nowrap"
+                    : "ios-filter-pill ios-scope-pill is-compact shrink-0 whitespace-nowrap"
+                }
+              >
+                <ITag size={12} className="shrink-0" />
+                <span className="max-w-[9rem] truncate">{opt.label}</span>
+                {opt.count !== null && <span className="ios-scope-count">{opt.count}</span>}
+              </Button>
+            ))}
+            {hasMoreGroups && (
+              <Button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={groupSheetOpen}
+                onClick={() => setGroupSheetOpen(true)}
+                className={
+                  isMobile
+                    ? "ios-filter-pill ios-scope-pill is-toolbar-action px-3 text-[12.5px] shrink-0 whitespace-nowrap"
+                    : "ios-filter-pill ios-scope-pill is-compact shrink-0 whitespace-nowrap"
+                }
+              >
+                <IFilter size={12} className="shrink-0" />
+                <span>{tr("search.allGroups", groupScopes.length)}</span>
+              </Button>
+            )}
           </div>
         )}
       </div>
 
-      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
+      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }} onScroll={handleSearchScroll} className={`flex-1 scroll-y pt-2 ${isMobile ? "pb-24" : "pb-8"}`}>
         {!querying ? (
           <>
             {capabilities.catalog.rankings && (
               <Surface role="region" aria-label={tr("search.trendingSearches")} className="mt-1 rounded-(--r-md) bg-s2 p-3.5 a-rise">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IFireF size={15} className="text-primary" />{tr("search.trendingSearches")}</h2>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90 shrink-0"><IFireF size={15} className="text-primary" />{tr("search.trendingSearches")}</h2>
+                    {isCrossMode && activeSourceLabel && (
+                      <span className="ios-search-discovery-source truncate">{tr("search.discoveryFromSource", activeSourceLabel)}</span>
+                    )}
+                  </div>
                   <Button onClick={() => void refreshHot()} disabled={hotLoading} aria-label={tr("search.refreshTrendingSearches")}
                     className="-mr-2 px-2 inline-flex items-center justify-end gap-1 text-[12px] text-mut pressable">
                     {hotLoading ? <Loader className="w-3 h-3" /> : <IRefresh size={12} />}{hotLoading ? tr("search.refreshing") : tr("common.refresh")}
@@ -597,7 +860,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
 
             {capabilities.catalog.tags && <SearchTags key={JSON.stringify([lineEpoch, accountScope])} active={discoveryActive} />}
 
-            {capabilities.catalog.authors && <SearchAuthors key={lineEpoch} active={discoveryActive} />}
+            {capabilities.catalog.authors && <SearchAuthors key={JSON.stringify([lineEpoch, accountScope])} active={discoveryActive} />}
           </>
         ) : (
           <>
@@ -609,76 +872,32 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
               </SegmentedControl>
             )}
             {isCrossMode ? (
-              <>
-                <div role="status" className="text-[12px] text-mut mb-2.5" aria-live="polite">
-                  {crossSearch.state.loading
-                    ? tr("search.crossSourceSearching", crossSearch.state.statuses.filter((s) => s.status !== "loading").length, crossSearch.state.statuses.length)
-                    : tr("search.crossSourceSummary", crossCount, crossSearch.state.statuses.length)}
-                </div>
-                {crossSearch.state.statuses.length > 0 && (
-                  <div role="group" aria-label={tr("account.filterBySource")} className="mb-3 flex items-center gap-1.5 scroll-x pb-0.5">
-                    <Button
-                      type="button"
-                      aria-pressed={resultSourceFilter === "all"}
-                      onClick={() => setResultSourceFilter("all")}
-                      className={
-                        isMobile
-                          ? "ios-filter-pill is-toolbar-action min-h-9 px-3.5 text-[12.5px] shrink-0 whitespace-nowrap"
-                          : "ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap"
-                      }
-                    >
-                      {tr("account.allSourcesWithCount", tab === "post" ? crossSearch.state.posts.length : crossSearch.state.videos.length)}
-                    </Button>
-                    {crossSearch.state.statuses.map((st) => (
-                      <Button
-                        key={st.sourceId}
-                        type="button"
-                        aria-pressed={resultSourceFilter === st.sourceId}
-                        onClick={() => {
-                          if (st.status === "error") crossSearch.retrySource(st.sourceId);
-                          else setResultSourceFilter((prev) => (prev === st.sourceId ? "all" : st.sourceId));
-                        }}
-                        className={
-                          isMobile
-                            ? "ios-filter-pill is-toolbar-action min-h-9 px-3.5 text-[12.5px] shrink-0 whitespace-nowrap"
-                            : "ios-filter-pill !min-h-8 !px-3 !py-1 !text-[12px] shrink-0 whitespace-nowrap"
-                        }
-                      >
-                        {st.status === "loading"
-                          ? `${st.sourceName} · …`
-                          : st.status === "error"
-                            ? `${st.sourceName} · ${tr("common.retry")}`
-                            : `${st.sourceName} (${st.count})`}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-                <section aria-label={tr("search.searchResults")} aria-busy={crossSearch.state.loading}>
-                  {crossCount > 0 ? (
-                    tab === "post" ? (
-                      <VirtualMediaGrid
-                        items={crossVisiblePosts}
-                        wide={wide}
-                        scopeKey={JSON.stringify(["cross-post", submitted, effectiveSearchScope, resultSourceFilter])}
-                        getKey={getCrossPostKey}
-                        renderItem={renderCrossPostCard}
-                      />
-                    ) : (
-                      <VirtualMediaGrid
-                        items={crossVisibleVideos}
-                        wide={wide}
-                        scopeKey={JSON.stringify(["cross-video", submitted, effectiveSearchScope, resultSourceFilter])}
-                        getKey={getCrossVideoKey}
-                        renderItem={renderCrossVideoCard}
-                      />
-                    )
-                  ) : crossSearch.state.loading ? (
-                    <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
-                  ) : (
-                    <Empty icon={<ISearch size={26} />} title={tr("search.noMatchingContentFound")} sub={tr("search.tryAnotherKeyword")} />
-                  )}
-                </section>
-              </>
+              <CrossSourceResults
+                active={active}
+                wide={wide}
+                tab={tab}
+                submitted={submitted}
+                effectiveSearchScope={effectiveSearchScope}
+                state={crossSearch.state}
+                resultSourceFilter={resultSourceFilter}
+                onSelectSourceFilter={setResultSourceFilter}
+                viewMode={crossViewMode}
+                onChangeViewMode={handleChangeCrossViewMode}
+                onStop={crossSearch.stop}
+                onRetrySource={crossSearch.retrySource}
+                onRetryFailed={crossSearch.retryFailed}
+                crossScopedVideos={crossScopedVideos}
+                crossScopedPosts={crossScopedPosts}
+                crossVisibleCounts={crossVisibleCounts}
+                crossCount={crossCount}
+                crossScopedCount={crossScopedCount}
+                crossShownVideosRef={crossShownVideosRef}
+                crossShownPostsRef={crossShownPostsRef}
+                renderCrossVideoCard={renderCrossVideoCard}
+                renderCrossPostCard={renderCrossPostCard}
+                renderCrossVideoCardNoTag={renderCrossVideoCardNoTag}
+                renderCrossPostCardNoTag={renderCrossPostCardNoTag}
+              />
             ) : (
               <>
                 <div role="status" className="text-[12px] text-mut mb-2.5" aria-live="polite">
@@ -732,6 +951,52 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         )}
       </div>
       <ScrollEdgeButtons target={scrollRef} inset="tab" active={active && querying && (isCrossMode ? crossCount : count) > 0} />
+      {groupSheetOpen && (
+        <Sheet open={groupSheetOpen} onClose={() => setGroupSheetOpen(false)} label={tr("search.searchScope")}>
+          <DialogHeader title={tr("search.chooseGroupScope")} onClose={() => setGroupSheetOpen(false)} />
+          <div
+            className="ios-scope-sheet-list"
+            role="listbox"
+            aria-label={tr("search.searchScope")}
+            onKeyDown={(e) => {
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+              const options = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+              if (!options.length) return;
+              e.preventDefault();
+              const idx = options.indexOf(document.activeElement as HTMLButtonElement);
+              const next = e.key === "Home"
+                ? 0
+                : e.key === "End"
+                  ? options.length - 1
+                  : (idx + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+              options[next]?.focus();
+            }}
+          >
+            {scopeOptions.map((opt) => {
+              const selected = effectiveSearchScope === opt.value;
+              return (
+                <Button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`ios-scope-sheet-item ${selected ? "is-selected" : ""}`}
+                  onClick={() => selectSearchScope(opt.value)}
+                >
+                  <span className="ios-scope-sheet-item-lead">
+                    {opt.kind === "all" ? <ILayers size={16} /> : opt.kind === "pinned" ? <IPin size={16} /> : opt.kind === "group" ? <ITag size={15} /> : <ISearch size={15} />}
+                    <span className="truncate">{opt.label}</span>
+                  </span>
+                  <span className="ios-scope-sheet-item-trail">
+                    {opt.count !== null && <span className="ios-scope-sheet-count">{tr("search.sourceCountUnit", opt.count)}</span>}
+                    {selected && <ICheck size={16} className="shrink-0" />}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </Sheet>
+      )}
     </div>
   );
 }
@@ -779,6 +1044,14 @@ export function RankPage({ active, onBack, wide }: { active: boolean; onBack: ()
   const showBack = isMobile || stack.length > 1;
   const [tab, setTab] = useState<RankKind>("hot");
   const [scrolled, setScrolled] = useState(false);
+  const rankScrolledRef = useRef(false);
+  const handleRankScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const next = e.currentTarget.scrollTop > 4;
+    if (rankScrolledRef.current !== next) {
+      rankScrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
   const pageRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { state: { items, loading, error: err }, refresh } = useRankings(rankScope, tab, active);
@@ -834,7 +1107,7 @@ export function RankPage({ active, onBack, wide }: { active: boolean; onBack: ()
         </div>
       )}
 
-      <div ref={scrollRef} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)} className="flex-1 scroll-y pt-3.5 pb-8">
+      <div ref={scrollRef} onScroll={handleRankScroll} className="flex-1 scroll-y pt-3.5 pb-8">
         {err && (
           <div role="alert" className="mb-3 space-y-2 text-[13px] text-danger">
             <div className="flex flex-wrap items-center gap-2">

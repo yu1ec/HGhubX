@@ -1,6 +1,5 @@
 import React from "react";
 import { BrandMarkSvg } from "./brandMark";
-import { useAndroidMd3Enabled } from "../lib/dynamicColor";
 
 type P = { size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number };
 const S = (d: React.ReactNode, fill = false) =>
@@ -38,14 +37,7 @@ export const IComment = S(<path d="M12 2.8c5.4 0 9.8 3.9 9.8 8.8s-4.4 8.8-9.8 8.
 export const ICommentF = S(<path d="M12 2.8c5.4 0 9.8 3.9 9.8 8.8s-4.4 8.8-9.8 8.8c-.9 0-1.8-.1-2.6-.3-1.2 1-2.9 1.8-5 1.9-.5 0-.8-.5-.5-.9.8-1.1 1.3-2.3 1.4-3.5C3.4 16 2.2 13.9 2.2 11.6c0-4.9 4.4-8.8 9.8-8.8Z" />, true);
 export const IExpand = S(<><path d="M8.5 3.5H3.5v5" /><path d="M15.5 3.5h5v5" /><path d="M8.5 20.5h-5v-5" /><path d="M15.5 20.5h5v-5" /></>);
 export const ICompress = S(<><path d="M3.5 8.5h5v-5" /><path d="M20.5 8.5h-5v-5" /><path d="M3.5 15.5h5v5" /><path d="M20.5 15.5h-5v5" /></>);
-const IBackChevron = S(<path d="m14.5 5-7 7 7 7" strokeWidth={2.4} />);
-const IBackArrow = S(
-  <path d="M19 11H7.83l4.88-4.88c.39-.39.39-1.03 0-1.42-.39-.39-1.02-.39-1.41 0l-6.59 6.59c-.39.39-.39 1.02 0 1.41l6.59 6.59c.39.39 1.02.39 1.41 0 .39-.39.39-1.02 0-1.41L7.83 13H19c.55 0 1-.45 1-1s-.45-1-1-1z" />,
-  true,
-);
-export function IBack(props: P) {
-  return useAndroidMd3Enabled() ? <IBackArrow {...props} /> : <IBackChevron {...props} />;
-}
+export const IBack = S(<path d="m14.5 5-7 7 7 7" strokeWidth={2.4} />);
 export const IChevL = S(<path d="m14.5 5-7 7 7 7" />);
 export const IChevR = S(<path d="m9.5 5 7 7-7 7" />);
 export const IPlayF = S(<path d="M7.5 4.3c0-1 1.1-1.6 2-1.1l11 6.7c.9.5.9 1.7 0 2.2l-11 6.7c-.9.5-2-.1-2-1.1Z" />, true);
@@ -141,34 +133,11 @@ export const IShare = S(
     <path d="M5 13.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4.5" />
   </>,
 );
-export const IPalette = S(
-  <>
-    <path d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4.5A4.5 4.5 0 0 0 21 7.5 4.5 4.5 0 0 0 16.5 3Z" />
-    <circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
-    <circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
-    <circle cx="15" cy="7.5" r="1" fill="currentColor" stroke="none" />
-  </>,
-);
 export const IHeadphones = S(
   <>
     <path d="M3.5 14v-2a8.5 8.5 0 0 1 17 0v2" />
     <rect x="3.5" y="13.5" width="3.5" height="6" rx="1.5" />
     <rect x="17" y="13.5" width="3.5" height="6" rx="1.5" />
-  </>,
-);
-export const ISwatchBook = S(
-  <>
-    <rect x="4" y="4" width="7" height="16" rx="1.8" />
-    <path d="M11 6.2 15.2 4.6a1.6 1.6 0 0 1 2.06.95l2.3 6.2a1.6 1.6 0 0 1-.95 2.06L11 16.6" />
-    <path d="M11 12.8 18.4 13a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6H7.5" />
-    <circle cx="7.5" cy="16.5" r="1" fill="currentColor" stroke="none" />
-  </>,
-);
-export const IDesignSpec = S(
-  <>
-    <path d="M15.6 4.4 19.6 8.4 8.8 19.2 4.4 19.6 4.8 15.2Z" />
-    <path d="M4.6 8.2 8.2 4.6 11.4 7.8M16.2 12.6 19.4 15.8 15.8 19.4 12.6 16.2" />
-    <path d="M13.5 6.5 17.5 10.5" />
   </>,
 );
 export const IDanmaku = S(
@@ -190,5 +159,11 @@ export const IClipboard = S(
   <>
     <rect x="8.5" y="3" width="7" height="3.5" rx="1.2" />
     <path d="M8.5 5H6.5A2 2 0 0 0 4.5 7v12a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
+  </>,
+);
+export const IBold = S(
+  <>
+    <path d="M7 5h6.2a3.5 3.5 0 0 1 0 7H7z" />
+    <path d="M7 12h7.2a3.5 3.5 0 0 1 0 7H7z" />
   </>,
 );

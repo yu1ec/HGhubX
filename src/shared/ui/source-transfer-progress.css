@@ -86,7 +86,7 @@
 
 .hg-stp-label {
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: var(--hg-fw-550, 550);
   line-height: 1.35;
   color: inherit;
   min-width: 0;
@@ -98,7 +98,7 @@
 .hg-stp-pct {
   flex: none;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: var(--hg-fw-650, 650);
   line-height: 1;
   color: var(--p-primary);
   font-variant-numeric: tabular-nums;
@@ -177,15 +177,6 @@
 
 .hg-stp-card.is-overlay .hg-stp-indet-bar {
   background: #ffffff;
-}
-
-html.theme-dynamic .hg-stp-card:not(.is-overlay) {
-  background: var(--p-s2);
-  border-color: var(--p-outline-variant, var(--ios-edge));
-}
-
-html.theme-dynamic .hg-stp-card:not(.is-overlay) .hg-stp-track {
-  background: var(--p-s3, var(--p-s2));
 }
 
 @media (forced-colors: active) {

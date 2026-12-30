@@ -183,16 +183,20 @@ export function isAutoFullscreenSlab(
 
 let preImeDims: { w: number; h: number } | null = null;
 let imeDimsHeld = false;
+let imeReleaseGrace = false;
+let imeReleaseTimer = 0;
 
 function resolveEffectiveViewportDims(rawW: number, rawH: number): { w: number; h: number } {
-  if (
-    preImeDims !== null
-    && isEditableFocused()
-    && Math.abs(rawW - preImeDims.w) <= 1
-    && rawH < preImeDims.h
-  ) {
+  const held = preImeDims;
+  const heightShrunk = held !== null && Math.abs(rawW - held.w) <= 1 && rawH < held.h;
+  if (held !== null && heightShrunk && (isEditableFocused() || imeReleaseGrace)) {
     imeDimsHeld = true;
-    return preImeDims;
+    return held;
+  }
+  if (imeReleaseGrace && (!heightShrunk || rawH >= (held?.h ?? 0) - 2)) {
+    imeReleaseGrace = false;
+    window.clearTimeout(imeReleaseTimer);
+    imeReleaseTimer = 0;
   }
   imeDimsHeld = false;
   preImeDims = { w: rawW, h: rawH };
@@ -619,7 +623,14 @@ function recomputeAndNotify(triggerNativeSync = false) {
     }
   }
 
-  if (triggerNativeSync && (postureSubscribers > 0 || rootSyncPostureCount > 0) && isIos) {
+  if (
+    triggerNativeSync
+    && !imeDimsHeld
+    && !imeReleaseGrace
+    && !isEditableFocused()
+    && (postureSubscribers > 0 || rootSyncPostureCount > 0)
+    && isIos
+  ) {
     window.clearTimeout(nativeSyncTimer);
     nativeSyncTimer = window.setTimeout(() => {
       void invoke("sync_ios_layout").catch(() => {});
@@ -634,18 +645,41 @@ function hasAnyGlobalConsumer(): boolean {
 function ensureGlobalListeners() {
   if (teardownGlobals || typeof window === "undefined") return;
   let resizeRaf = 0;
-  const onResize = () => {
+  let pendingNativeSync = false;
+  const scheduleRecompute = (syncNative: boolean) => {
+    if (syncNative) pendingNativeSync = true;
     if (resizeRaf) return;
     resizeRaf = window.requestAnimationFrame(() => {
       resizeRaf = 0;
-      recomputeAndNotify(true);
+      const shouldSync = pendingNativeSync;
+      pendingNativeSync = false;
+      recomputeAndNotify(shouldSync);
     });
   };
+  const onResize = () => scheduleRecompute(true);
+  // visualViewport resizes on soft-keyboard animations without changing the layout window;
+  // never trigger native iOS scrollView resets (`sync_ios_layout`) from visualViewport alone.
+  const onVisualResize = () => scheduleRecompute(false);
   const onViewportChange = () => recomputeAndNotify(true);
   const onNativeMetrics = () => recomputeAndNotify(false);
+  const onFocusIn = () => {
+    if (imeReleaseTimer) {
+      window.clearTimeout(imeReleaseTimer);
+      imeReleaseTimer = 0;
+      imeReleaseGrace = false;
+    }
+  };
   const onFocusOut = () => {
     if (!imeDimsHeld || preImeDims === null) return;
-    recomputeAndNotify(false);
+    // Hold pre-IME dimensions briefly while the soft keyboard animates down so portrait
+    // phones never flash short-landscape styles between blur and keyboard dismissal.
+    imeReleaseGrace = true;
+    window.clearTimeout(imeReleaseTimer);
+    imeReleaseTimer = window.setTimeout(() => {
+      imeReleaseTimer = 0;
+      imeReleaseGrace = false;
+      recomputeAndNotify(false);
+    }, 320);
   };
   const vv = window.visualViewport;
   const mqlH = typeof window.matchMedia === "function" ? window.matchMedia("(horizontal-viewport-segments: 2)") : null;
@@ -654,9 +688,10 @@ function ensureGlobalListeners() {
 
   window.addEventListener("resize", onResize);
   window.addEventListener("orientationchange", onViewportChange);
+  window.addEventListener("focusin", onFocusIn);
   window.addEventListener("focusout", onFocusOut);
   window.addEventListener("hg:ios-duo-metrics", onNativeMetrics);
-  vv?.addEventListener("resize", onResize);
+  vv?.addEventListener("resize", onVisualResize);
   mqlH?.addEventListener?.("change", onViewportChange);
   mqlV?.addEventListener?.("change", onViewportChange);
   posture?.addEventListener?.("change", onViewportChange);
@@ -666,12 +701,17 @@ function ensureGlobalListeners() {
       window.cancelAnimationFrame(resizeRaf);
       resizeRaf = 0;
     }
+    pendingNativeSync = false;
+    imeReleaseGrace = false;
+    window.clearTimeout(imeReleaseTimer);
+    imeReleaseTimer = 0;
     window.clearTimeout(nativeSyncTimer);
     window.removeEventListener("resize", onResize);
     window.removeEventListener("orientationchange", onViewportChange);
+    window.removeEventListener("focusin", onFocusIn);
     window.removeEventListener("focusout", onFocusOut);
     window.removeEventListener("hg:ios-duo-metrics", onNativeMetrics);
-    vv?.removeEventListener("resize", onResize);
+    vv?.removeEventListener("resize", onVisualResize);
     mqlH?.removeEventListener?.("change", onViewportChange);
     mqlV?.removeEventListener?.("change", onViewportChange);
     posture?.removeEventListener?.("change", onViewportChange);

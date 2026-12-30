@@ -20,6 +20,8 @@
       "deb": {
         "desktopTemplate": "linux/pghugx.desktop",
         "depends": [
+          "libva2",
+          "libva-drm2",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
           "gstreamer1.0-plugins-bad",
@@ -36,6 +38,7 @@
         "depends": [
           "webkit2gtk4.1",
           "gtk3",
+          "libva",
           "gstreamer1-plugins-base",
           "gstreamer1-plugins-good",
           "gstreamer1-plugins-bad-free"

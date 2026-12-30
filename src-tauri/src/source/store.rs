@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const KV_FLUSH_DEBOUNCE: Duration = Duration::from_millis(250);
+const MAX_INACTIVE_PACKAGES: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +75,23 @@ pub struct SourceStateSnapshot {
     pub active_source_id: Option<String>,
     pub allow_untrusted: bool,
     pub sources: Vec<InstalledSourceSummary>,
+}
+
+/// Zero-clone shared snapshot handle that serializes identically to `SourceStateSnapshot`.
+#[derive(Debug, Clone)]
+pub struct SharedSourceStateSnapshot(pub Arc<SourceStateSnapshot>);
+
+impl std::ops::Deref for SharedSourceStateSnapshot {
+    type Target = SourceStateSnapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Serialize for SharedSourceStateSnapshot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
 }
 
 fn default_allow_untrusted() -> bool {
@@ -171,6 +189,7 @@ impl SourceMediaPolicy {
 /// and routing checks avoid re-locking/cloning registry strings or re-parsing manifest policies.
 pub struct ActiveSourceSnapshot {
     pub package: Arc<SourcePackage>,
+    pub media_policy: Arc<SourceMediaPolicy>,
     pub image_decrypt: Option<ImageDecryptSpec>,
     pub image_headers: Option<ImageHeadersPolicy>,
     pub hls_unwrap: Option<HlsUnwrapSpec>,
@@ -181,7 +200,7 @@ pub struct ActiveSourceSnapshot {
 
 impl ActiveSourceSnapshot {
     fn from_package(package: Arc<SourcePackage>) -> Self {
-        let policy = SourceMediaPolicy::from_package(&package);
+        let policy = Arc::new(SourceMediaPolicy::from_package(&package));
         let media = package.manifest.media.as_ref();
         let hls_unwrap = media
             .and_then(|m| m.hls_unwrap.as_ref())
@@ -198,12 +217,13 @@ impl ActiveSourceSnapshot {
         allowed_origins.extend(package.manifest.network.publish_origins.iter().cloned());
         Self {
             package,
-            image_decrypt: policy.image_decrypt,
-            image_headers: policy.image_headers,
+            image_decrypt: policy.image_decrypt.clone(),
+            image_headers: policy.image_headers.clone(),
             hls_unwrap,
             fixed_origins,
             allowed_origins,
-            default_origin: policy.default_origin,
+            default_origin: policy.default_origin.clone(),
+            media_policy: policy,
         }
     }
 }
@@ -211,12 +231,18 @@ impl ActiveSourceSnapshot {
 struct Inner {
     root: Option<PathBuf>,
     registry: RegistryFile,
-    /// In-memory cache of loaded packages keyed by `(id, version)` (lazy-loaded on demand when bound).
+    /// In-memory cache of loaded packages keyed by `(id, version)` (lazy-loaded on demand when bound;
+    /// inactive packages are bounded to `MAX_INACTIVE_PACKAGES` when backed by disk).
     packages: HashMap<(String, String), Arc<SourcePackage>>,
+    /// Monotonic access order for evicting inactive cached packages when bound to disk.
+    package_lru: HashMap<(String, String), u64>,
+    package_access_seq: u64,
     /// Cached per-source image media policy keyed by `(id, version)` for cross-source `/img` loading.
     media_policies: HashMap<(String, String), Arc<SourceMediaPolicy>>,
     /// Pre-parsed active source snapshot updated on bind/install/activate/rollback/remove.
     active_snapshot: Option<Arc<ActiveSourceSnapshot>>,
+    /// Cached immutable snapshot of installed source summaries, invalidated on registry mutations.
+    cached_snapshot: Option<Arc<SourceStateSnapshot>>,
     /// Per-source isolated key-value storage.
     kv: HashMap<String, HashMap<String, String>>,
     /// Source IDs whose `state.json` has already been loaded from disk.
@@ -231,8 +257,11 @@ struct Inner {
 struct StoreState {
     inner: RwLock<Inner>,
     /// Serializes KV disk writes and source directory removal.
-    /// Lock ordering invariant: always acquire `kv_io_lock` BEFORE `inner`.
+    /// Lock ordering invariant: `kv_io_lock` -> `active_io_lock` -> `inner`.
     kv_io_lock: Mutex<()>,
+    /// Serializes `active.json` / `registry.json` writes so `activate()` can flush `active.json`
+    /// after releasing `inner.write()` without racing concurrent registry updates.
+    active_io_lock: Mutex<()>,
 }
 
 pub struct SourceStore {
@@ -333,8 +362,11 @@ impl SourceStore {
                     root: None,
                     registry: RegistryFile::default(),
                     packages: HashMap::new(),
+                    package_lru: HashMap::new(),
+                    package_access_seq: 0,
                     media_policies: HashMap::new(),
                     active_snapshot: None,
+                    cached_snapshot: None,
                     kv: HashMap::new(),
                     kv_loaded: HashSet::new(),
                     kv_dirty: HashMap::new(),
@@ -342,6 +374,7 @@ impl SourceStore {
                     kv_seq: 0,
                 }),
                 kv_io_lock: Mutex::new(()),
+                active_io_lock: Mutex::new(()),
             }),
         }
     }
@@ -398,11 +431,15 @@ impl SourceStore {
         }
 
         let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         g.root = Some(root);
         g.registry = registry;
         g.packages = packages;
+        g.package_lru.clear();
+        g.package_access_seq = 0;
         g.media_policies.clear();
+        g.cached_snapshot = None;
         Self::refresh_active_snapshot(&mut g);
         g.kv = kv;
         g.kv_loaded = kv_loaded;
@@ -420,14 +457,18 @@ impl SourceStore {
             .map(|pkg| Arc::new(ActiveSourceSnapshot::from_package(Arc::clone(pkg))));
     }
 
-    fn save_active_source_id(inner: &Inner) -> Result<(), String> {
-        let Some(root) = &inner.root else { return Ok(()) };
+    fn write_active_source_id(root: &Path, active_source_id: Option<&str>) -> Result<(), String> {
         let payload = ActiveSourceFile {
-            active_source_id: inner.registry.active_source_id.clone(),
+            active_source_id: active_source_id.map(str::to_owned),
         };
         let bytes = serde_json::to_vec(&payload)
             .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))?;
         write_atomic(&root.join(ACTIVE_SOURCE_FILE), &bytes)
+    }
+
+    fn save_active_source_id(inner: &Inner) -> Result<(), String> {
+        let Some(root) = &inner.root else { return Ok(()) };
+        Self::write_active_source_id(root, inner.registry.active_source_id.as_deref())
     }
 
     fn save_registry(inner: &Inner) -> Result<(), String> {
@@ -478,8 +519,7 @@ impl SourceStore {
         }
     }
 
-    pub fn snapshot(&self) -> SourceStateSnapshot {
-        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+    fn build_snapshot(g: &Inner) -> Arc<SourceStateSnapshot> {
         let active = g.registry.active_source_id.as_deref();
         let mut sources: Vec<InstalledSourceSummary> = g
             .registry
@@ -488,11 +528,87 @@ impl SourceStore {
             .map(|r| Self::summary_of(r, active))
             .collect();
         sources.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.name.cmp(&b.name)));
-        SourceStateSnapshot {
+        Arc::new(SourceStateSnapshot {
             active_source_id: g.registry.active_source_id.clone(),
             allow_untrusted: g.registry.allow_untrusted,
             sources,
+        })
+    }
+
+    pub fn snapshot_shared(&self) -> SharedSourceStateSnapshot {
+        {
+            let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = g.cached_snapshot {
+                return SharedSourceStateSnapshot(Arc::clone(cached));
+            }
         }
+        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref cached) = g.cached_snapshot {
+            return SharedSourceStateSnapshot(Arc::clone(cached));
+        }
+        let built = Self::build_snapshot(&g);
+        g.cached_snapshot = Some(Arc::clone(&built));
+        SharedSourceStateSnapshot(built)
+    }
+
+    pub fn snapshot(&self) -> SourceStateSnapshot {
+        (*self.snapshot_shared().0).clone()
+    }
+
+    pub fn active_source_id(&self) -> Option<String> {
+        self.state
+            .inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .registry
+            .active_source_id
+            .clone()
+    }
+
+    pub fn installed_ids(&self) -> HashSet<String> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.registry.records.keys().cloned().collect()
+    }
+
+    pub fn installed_id_names(&self) -> Vec<(String, String)> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.registry
+            .records
+            .values()
+            .map(|r| (r.id.clone(), r.name.clone()))
+            .collect()
+    }
+
+    pub fn installed_fixed_origins(&self) -> Vec<(String, Vec<String>)> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.registry
+            .records
+            .values()
+            .map(|r| {
+                let origins = r
+                    .origins
+                    .iter()
+                    .filter(|o| !is_wildcard_origin(o))
+                    .cloned()
+                    .collect();
+                (r.id.clone(), origins)
+            })
+            .collect()
+    }
+
+    pub fn inactive_fixed_origins(&self, active_id: &str) -> Vec<String> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.registry
+            .records
+            .values()
+            .filter(|r| r.id != active_id)
+            .flat_map(|r| {
+                r.origins
+                    .iter()
+                    .filter(|o| !is_wildcard_origin(o))
+                    .cloned()
+            })
+            .collect()
     }
 
     pub fn allow_untrusted(&self) -> bool {
@@ -504,12 +620,65 @@ impl SourceStore {
             .allow_untrusted
     }
 
-    pub fn set_allow_untrusted(&self, allow: bool) -> Result<SourceStateSnapshot, String> {
+    pub fn set_allow_untrusted_shared(&self, allow: bool) -> Result<SharedSourceStateSnapshot, String> {
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         g.registry.allow_untrusted = allow;
+        g.cached_snapshot = None;
         Self::save_registry(&g)?;
-        drop(g);
-        Ok(self.snapshot())
+        let built = Self::build_snapshot(&g);
+        g.cached_snapshot = Some(Arc::clone(&built));
+        Ok(SharedSourceStateSnapshot(built))
+    }
+
+    #[allow(dead_code)]
+    pub fn set_allow_untrusted(&self, allow: bool) -> Result<SourceStateSnapshot, String> {
+        self.set_allow_untrusted_shared(allow).map(|s| (*s.0).clone())
+    }
+
+    fn cache_package(g: &mut Inner, key: (String, String), pkg: Arc<SourcePackage>) -> Arc<SourcePackage> {
+        g.package_access_seq = g.package_access_seq.wrapping_add(1);
+        let seq = g.package_access_seq;
+        let stored = g
+            .packages
+            .entry(key.clone())
+            .or_insert_with(|| Arc::clone(&pkg));
+        let out = Arc::clone(stored);
+        g.package_lru.insert(key, seq);
+        Self::prune_inactive_packages(g);
+        out
+    }
+
+    fn prune_inactive_packages(g: &mut Inner) {
+        if g.root.is_none() || g.packages.len() <= MAX_INACTIVE_PACKAGES + 1 {
+            return;
+        }
+        let active_key: Option<(String, String)> = g
+            .registry
+            .active_source_id
+            .as_ref()
+            .and_then(|id| g.registry.records.get(id))
+            .map(|rec| (rec.id.clone(), rec.version.clone()));
+        let inactive_count = g
+            .packages
+            .keys()
+            .filter(|k| active_key.as_ref() != Some(*k))
+            .count();
+        if inactive_count <= MAX_INACTIVE_PACKAGES {
+            return;
+        }
+        let excess = inactive_count - MAX_INACTIVE_PACKAGES;
+        let mut candidates: Vec<((String, String), u64)> = g
+            .packages
+            .keys()
+            .filter(|k| active_key.as_ref() != Some(*k))
+            .map(|k| (k.clone(), g.package_lru.get(k).copied().unwrap_or(0)))
+            .collect();
+        candidates.sort_unstable_by_key(|(_, seq)| *seq);
+        for (key, _) in candidates.into_iter().take(excess) {
+            g.packages.remove(&key);
+            g.package_lru.remove(&key);
+        }
     }
 
     fn load_or_get_package(&self, id: &str, version: &str) -> Option<Arc<SourcePackage>> {
@@ -523,11 +692,11 @@ impl SourceStore {
         let loaded = read_package_from_disk(&root, id, version)?;
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if g.root.as_deref() == Some(root.as_path()) && g.registry.records.contains_key(id) {
-            let entry = g
-                .packages
-                .entry((id.to_string(), version.to_string()))
-                .or_insert_with(|| Arc::clone(&loaded));
-            return Some(Arc::clone(entry));
+            return Some(Self::cache_package(
+                &mut g,
+                (id.to_string(), version.to_string()),
+                loaded,
+            ));
         }
         Some(loaded)
     }
@@ -563,26 +732,68 @@ impl SourceStore {
         self.active_snapshot().map(|s| Arc::clone(&s.package))
     }
 
+    pub fn origins_for(&self, id: &str) -> Option<Vec<String>> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        g.registry.records.get(id).map(|rec| rec.origins.clone())
+    }
+
+    /// Batch lookup of declared origins under a single read lock (avoids per-ID lock churn).
+    pub fn origins_for_batch(&self, ids: &[String]) -> Vec<(String, Vec<String>)> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        ids.iter()
+            .filter_map(|id| {
+                let rec = g.registry.records.get(id)?;
+                Some((id.clone(), rec.origins.clone()))
+            })
+            .collect()
+    }
+
+    /// Fast in-memory lookup of a source's image media policy (zero disk I/O).
+    pub fn media_policy_cached(&self, id: &str) -> Option<Arc<SourceMediaPolicy>> {
+        let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref snap) = g.active_snapshot {
+            if snap.package.manifest.id == id {
+                return Some(Arc::clone(&snap.media_policy));
+            }
+        }
+        let rec = g.registry.records.get(id)?;
+        g.media_policies
+            .get(&(rec.id.clone(), rec.version.clone()))
+            .map(Arc::clone)
+    }
+
     pub fn media_policy_for(&self, id: &str) -> Option<Arc<SourceMediaPolicy>> {
-        let ver = {
+        enum Lookup {
+            Cached(Arc<SourceMediaPolicy>),
+            FromPackage(String, Arc<SourcePackage>),
+            FromDisk(String, PathBuf),
+        }
+        let lookup = {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
             if let Some(ref snap) = g.active_snapshot {
                 if snap.package.manifest.id == id {
-                    return Some(Arc::new(SourceMediaPolicy {
-                        image_decrypt: snap.image_decrypt.clone(),
-                        image_headers: snap.image_headers.clone(),
-                        default_origin: snap.default_origin.clone(),
-                    }));
+                    return Some(Arc::clone(&snap.media_policy));
                 }
             }
             let rec = g.registry.records.get(id)?;
-            if let Some(cached) = g.media_policies.get(&(rec.id.clone(), rec.version.clone())) {
-                return Some(Arc::clone(cached));
+            let key = (rec.id.clone(), rec.version.clone());
+            if let Some(cached) = g.media_policies.get(&key) {
+                Lookup::Cached(Arc::clone(cached))
+            } else if let Some(pkg) = g.packages.get(&key) {
+                Lookup::FromPackage(rec.version.clone(), Arc::clone(pkg))
+            } else {
+                Lookup::FromDisk(rec.version.clone(), g.root.clone()?)
             }
-            rec.version.clone()
         };
-        let pkg = self.load_or_get_package(id, &ver)?;
-        let policy = Arc::new(SourceMediaPolicy::from_package(&pkg));
+        let (ver, policy) = match lookup {
+            Lookup::Cached(p) => return Some(p),
+            Lookup::FromPackage(ver, pkg) => (ver, Arc::new(SourceMediaPolicy::from_package(&pkg))),
+            Lookup::FromDisk(ver, root) => {
+                // Parse policy directly from disk without stuffing inactive JS source code into `g.packages`.
+                let pkg = read_package_from_disk(&root, id, &ver)?;
+                (ver, Arc::new(SourceMediaPolicy::from_package(&pkg)))
+            }
+        };
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if g.registry.records.get(id).is_some_and(|r| r.version == ver) {
             let entry = g
@@ -908,6 +1119,7 @@ impl SourceStore {
         if !is_safe_id(&id) {
             return Err(crate::i18n_err::key("error.sourceInvalidId"));
         }
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let existing_rec = g.registry.records.get(&id);
         let prev_ver = existing_rec.and_then(|old| {
@@ -951,12 +1163,18 @@ impl SourceStore {
         };
 
         g.media_policies.retain(|(k, _), _| k != &id);
-        g.packages.insert((id.clone(), pkg.manifest.version.clone()), pkg);
+        let key = (id.clone(), pkg.manifest.version.clone());
+        g.packages.insert(key.clone(), pkg);
+        g.package_access_seq = g.package_access_seq.wrapping_add(1);
+        let seq = g.package_access_seq;
+        g.package_lru.insert(key, seq);
         g.registry.records.insert(id.clone(), rec.clone());
         if activate_if_none && g.registry.active_source_id.is_none() {
             // Keep active source unset until user explicitly activates, unless caller opts in.
             g.registry.active_source_id = Some(id.clone());
         }
+        g.cached_snapshot = None;
+        Self::prune_inactive_packages(&mut g);
         Self::refresh_active_snapshot(&mut g);
         Self::save_registry(&g)?;
         let active_id = g.registry.active_source_id.clone();
@@ -1029,6 +1247,7 @@ impl SourceStore {
             entries.iter().map(write_one).collect()
         };
 
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut results: Vec<(String, Result<StoredRecord, String>)> = Vec::with_capacity(total);
         let mut installed_any = false;
@@ -1082,6 +1301,7 @@ impl SourceStore {
             g.media_policies.retain(|(k, _), _| k != &id);
             if g.root.is_some() {
                 g.packages.retain(|(k, _), _| k != &id);
+                g.package_lru.retain(|(k, _), _| k != &id);
             } else {
                 g.packages.insert((id.clone(), pkg.manifest.version.clone()), Arc::clone(&pkg));
             }
@@ -1099,13 +1319,15 @@ impl SourceStore {
 
         if let Some(active_pkg) = activated_pkg {
             let _ = active_pkg.code_sha256();
-            g.packages.insert(
+            Self::cache_package(
+                &mut g,
                 (active_pkg.manifest.id.clone(), active_pkg.manifest.version.clone()),
                 active_pkg,
             );
         }
 
         if installed_any {
+            g.cached_snapshot = None;
             Self::refresh_active_snapshot(&mut g);
             Self::save_registry(&g)?;
         }
@@ -1116,7 +1338,7 @@ impl SourceStore {
             .collect())
     }
 
-    pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {
+    pub fn activate_shared(&self, id: Option<String>) -> Result<SharedSourceStateSnapshot, String> {
         let preload_ver = if let Some(ref target) = id {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
             g.registry
@@ -1130,52 +1352,78 @@ impl SourceStore {
             .as_ref()
             .and_then(|(sid, ver)| self.load_or_get_package(sid, ver));
 
-        let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
-        let mut record_mutated = false;
-        if let Some(ref target) = id {
-            let Some(rec) = g.registry.records.get_mut(target) else {
-                return Err(crate::i18n_err::key("error.sourceNotFound"));
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (built, pending_active_write) = {
+            let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+            let mut record_mutated = false;
+            if let Some(ref target) = id {
+                let Some(rec) = g.registry.records.get_mut(target) else {
+                    return Err(crate::i18n_err::key("error.sourceNotFound"));
+                };
+                if rec.account.is_none() {
+                    if let Some(pkg) = hydrated_pkg.as_ref() {
+                        if pkg.manifest.account.is_some() {
+                            rec.account = pkg.manifest.account.clone();
+                            record_mutated = true;
+                        }
+                    }
+                }
+                if rec.cover_aspect.is_none() {
+                    if let Some(pkg) = hydrated_pkg.as_ref() {
+                        if let Some(aspect) = pkg
+                            .manifest
+                            .media
+                            .as_ref()
+                            .and_then(|m| m.normalized_cover_aspect())
+                        {
+                            rec.cover_aspect = Some(aspect.to_string());
+                            record_mutated = true;
+                        }
+                    }
+                }
+            }
+            let already_active = g.registry.active_source_id == id
+                && g.active_snapshot
+                    .as_ref()
+                    .map(|s| s.package.manifest.id.as_str())
+                    == id.as_deref();
+            if already_active && !record_mutated {
+                let snap = match g.cached_snapshot {
+                    Some(ref cached) => Arc::clone(cached),
+                    None => {
+                        let built = Self::build_snapshot(&g);
+                        g.cached_snapshot = Some(Arc::clone(&built));
+                        built
+                    }
+                };
+                return Ok(SharedSourceStateSnapshot(snap));
+            }
+            g.registry.active_source_id = id;
+            g.cached_snapshot = None;
+            Self::prune_inactive_packages(&mut g);
+            Self::refresh_active_snapshot(&mut g);
+            let pending = if record_mutated {
+                Self::save_registry(&g)?;
+                None
+            } else {
+                g.root
+                    .as_ref()
+                    .map(|r| (r.clone(), g.registry.active_source_id.clone()))
             };
-            if rec.account.is_none() {
-                if let Some(pkg) = hydrated_pkg.as_ref() {
-                    if pkg.manifest.account.is_some() {
-                        rec.account = pkg.manifest.account.clone();
-                        record_mutated = true;
-                    }
-                }
-            }
-            if rec.cover_aspect.is_none() {
-                if let Some(pkg) = hydrated_pkg.as_ref() {
-                    if let Some(aspect) = pkg
-                        .manifest
-                        .media
-                        .as_ref()
-                        .and_then(|m| m.normalized_cover_aspect())
-                    {
-                        rec.cover_aspect = Some(aspect.to_string());
-                        record_mutated = true;
-                    }
-                }
-            }
+            let built = Self::build_snapshot(&g);
+            g.cached_snapshot = Some(Arc::clone(&built));
+            (built, pending)
+        };
+        // Persist `active.json` outside `inner.write()` while still serialized by `active_io_lock`,
+        // so concurrent `/img`, `/hls`, `active_snapshot`, and `source_state` readers never stall on disk I/O.
+        if let Some((root, active_id)) = pending_active_write {
+            Self::write_active_source_id(&root, active_id.as_deref())?;
         }
-        let already_active = g.registry.active_source_id == id
-            && g.active_snapshot
-                .as_ref()
-                .map(|s| s.package.manifest.id.as_str())
-                == id.as_deref();
-        if already_active && !record_mutated {
-            drop(g);
-            return Ok(self.snapshot());
-        }
-        g.registry.active_source_id = id;
-        Self::refresh_active_snapshot(&mut g);
-        if record_mutated {
-            Self::save_registry(&g)?;
-        } else {
-            Self::save_active_source_id(&g)?;
-        }
-        drop(g);
-        Ok(self.snapshot())
+        Ok(SharedSourceStateSnapshot(built))
+    }
+
+    pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {
+        self.activate_shared(id).map(|s| (*s.0).clone())
     }
 
     pub fn rollback(&self, id: &str) -> Result<InstalledSourceSummary, String> {
@@ -1197,6 +1445,7 @@ impl SourceStore {
             let _ = self.load_or_get_package(id, &prev);
         }
 
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let rec = g
             .registry
@@ -1242,14 +1491,17 @@ impl SourceStore {
         };
         g.media_policies.retain(|(k, _), _| k != id);
         g.registry.records.insert(id.to_string(), rolled.clone());
+        g.cached_snapshot = None;
+        Self::prune_inactive_packages(&mut g);
         Self::refresh_active_snapshot(&mut g);
         Self::save_registry(&g)?;
         let active_id = g.registry.active_source_id.clone();
         Ok(Self::summary_of(&rolled, active_id.as_deref()))
     }
 
-    pub fn remove(&self, id: &str) -> Result<SourceStateSnapshot, String> {
+    pub fn remove_shared(&self, id: &str) -> Result<SharedSourceStateSnapshot, String> {
         let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         if g.registry.records.remove(id).is_none() {
             return Err(crate::i18n_err::key("error.sourceNotFound"));
@@ -1258,8 +1510,10 @@ impl SourceStore {
             g.registry.active_source_id = None;
             g.active_snapshot = None;
         }
+        g.cached_snapshot = None;
         g.media_policies.retain(|(k, _), _| k != id);
         g.packages.retain(|(k, _), _| k != id);
+        g.package_lru.retain(|(k, _), _| k != id);
         g.kv.remove(id);
         g.kv_loaded.remove(id);
         g.kv_dirty.remove(id);
@@ -1268,16 +1522,22 @@ impl SourceStore {
             let _ = fs::remove_dir_all(root.join(id));
         }
         Self::save_registry(&g)?;
-        drop(g);
-        drop(_io_guard);
-        Ok(self.snapshot())
+        let built = Self::build_snapshot(&g);
+        g.cached_snapshot = Some(Arc::clone(&built));
+        Ok(SharedSourceStateSnapshot(built))
     }
 
-    pub fn remove_many(&self, ids: &[String]) -> Result<(SourceStateSnapshot, usize), String> {
+    #[allow(dead_code)]
+    pub fn remove(&self, id: &str) -> Result<SourceStateSnapshot, String> {
+        self.remove_shared(id).map(|s| (*s.0).clone())
+    }
+
+    pub fn remove_many_shared(&self, ids: &[String]) -> Result<(SharedSourceStateSnapshot, usize), String> {
         if ids.is_empty() {
             return Err(crate::i18n_err::key("error.sourceSelectAtLeastOne"));
         }
         let _io_guard = self.state.kv_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut removed = Vec::new();
         for id in ids {
@@ -1294,9 +1554,11 @@ impl SourceStore {
                 g.active_snapshot = None;
             }
         }
+        g.cached_snapshot = None;
         let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
         g.media_policies.retain(|(k, _), _| !removed_set.contains(k.as_str()));
         g.packages.retain(|(k, _), _| !removed_set.contains(k.as_str()));
+        g.package_lru.retain(|(k, _), _| !removed_set.contains(k.as_str()));
         for id in &removed {
             g.kv.remove(id);
             g.kv_loaded.remove(id);
@@ -1332,9 +1594,14 @@ impl SourceStore {
         }
         Self::save_registry(&g)?;
         let count = removed.len();
-        drop(g);
-        drop(_io_guard);
-        Ok((self.snapshot(), count))
+        let built = Self::build_snapshot(&g);
+        g.cached_snapshot = Some(Arc::clone(&built));
+        Ok((SharedSourceStateSnapshot(built), count))
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_many(&self, ids: &[String]) -> Result<(SourceStateSnapshot, usize), String> {
+        self.remove_many_shared(ids).map(|(s, c)| ((*s.0).clone(), c))
     }
 
     pub fn is_newer_than_installed(&self, id: &str, version: &str) -> bool {

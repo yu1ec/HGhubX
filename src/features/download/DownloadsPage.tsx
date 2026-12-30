@@ -9,7 +9,7 @@ import { Loader } from "../../shared/ui/ios/effects";
 import { ConfirmDialog } from "../../shared/ui/ui";
 import { IClose, IRefresh } from "../../shared/ui/icons";
 import { useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
-import { dismissDownloadTask, downloadTaskPercent, startDownloadTask, useDownloadTasks, type DownloadTask, type DownloadTaskKind } from "./downloadTasks";
+import { dismissDownloadTask, downloadTaskForVideo, downloadTaskPercent, startDownloadTask, useDownloadTasks, type DownloadTask, type DownloadTaskKind } from "./downloadTasks";
 import { DownloadProgressBar } from "./DownloadPanel";
 
 const PULL_REFRESHING_HEIGHT = 40;
@@ -24,6 +24,7 @@ export function notifyDownloadsChanged() {
 }
 
 function taskLabel(task: DownloadTask) {
+  if (task.queued) return tr("download.queued");
   const ep = task.progress?.ep ?? task.eps[0] ?? 0;
   if (!task.running) return task.kind === "download" ? tr("download.pausedEp", ep) : tr("download.paused");
   return task.kind === "download" ? tr("download.downloadingEp", ep) : tr("download.merging");
@@ -322,7 +323,7 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
                       {task.error ? trDynamic(task.error) : `${label}${percent != null ? ` ${percent.toFixed(0)}%` : ""}`}
                     </div>
                   </Button>
-                  {task.running && !task.error && <div className="mt-2"><DownloadProgressBar percent={percent} label={tr("download.progressLabel")} /></div>}
+                  {task.running && !task.queued && !task.error && <div className="mt-2"><DownloadProgressBar percent={percent} label={tr("download.progressLabel")} /></div>}
                   <div className="flex items-center gap-3 mt-2">
                     {!task.running && (
                       <Button onClick={() => void startDownloadTask(task.kind, task.videoId, task.title, task.eps, true).catch((e) => toast(formatUserError(e)))}
@@ -334,7 +335,7 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
                       <Button onClick={() => void exportSingle(task.videoId, task.title, exportEp)}
                         className="text-[12px] text-primary pressable">{tr("download.exportToMergeDir")}</Button>
                     )}
-                    {!task.running && (
+                    {(!task.running || task.queued) && (
                       <Button onClick={() => void dismissDownloadTask(task.id)}
                         className="text-[12px] text-mut pressable">{tr("common.remove")}</Button>
                     )}
@@ -367,7 +368,7 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
                   <div className={`text-[12px] tabular-nums ${task.error ? "text-red-500" : "text-mut"}`}>
                     {task.error ? trDynamic(task.error) : `${taskLabel(task)}${percent != null ? ` ${percent.toFixed(0)}%` : ""}`}
                   </div>
-                  {task.running
+                  {task.queued ? null : task.running
                     ? <div className="mt-2"><DownloadProgressBar percent={percent} label={tr("download.progressLabel")} /></div>
                     : <Button onClick={() => void startDownloadTask(task.kind, task.videoId, task.title, task.eps, true).catch((e) => toast(formatUserError(e)))}
                         className="mt-1 text-[12px] text-primary pressable">{tr("download.resume")}</Button>}
@@ -390,7 +391,12 @@ export function DownloadsPage({ onClose, active = true }: { onClose: () => void;
                   <Button onClick={() => void exportSingle(v.videoId, v.title, single.ep)}
                     className="text-[12px] text-primary pressable">{tr("download.exportToMergeDir")}</Button>
                 )}
-                <Button onClick={() => void api.downloadDelete(v.videoId, null).then(() => { notifyDownloadsChanged(); return refresh(); }).catch((e) => toast(formatUserError(e)))}
+                <Button onClick={() => void api.downloadDelete(v.videoId, null).then(async () => {
+                  const queued = downloadTaskForVideo(v.videoId);
+                  if (queued?.queued) await dismissDownloadTask(queued.id);
+                  notifyDownloadsChanged();
+                  return refresh();
+                }).catch((e) => toast(formatUserError(e)))}
                   className="text-[12px] text-red-500 pressable">{tr("download.deleteAll")}</Button>
               </div>
             </div>

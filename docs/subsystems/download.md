@@ -24,7 +24,7 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
 - 前端：[`src/features/download/DownloadPanel.tsx`](../../src/features/download/DownloadPanel.tsx)
   （选集面板内）、[`DownloadsPage.tsx`](../../src/features/download/DownloadsPage.tsx)
   （「我的」页下载库）、[`downloadTasks.ts`](../../src/features/download/downloadTasks.ts)
-  （进行中与已暂停的下载/合并任务）；合并目录在设置「存储」分组
+  （进行中、排队中与已暂停的下载/合并任务，以及同时下载上限）；上限与合并目录在设置「存储」分组，合并目录由
   [`MergeDirSettings.tsx`](../../src/features/settings/MergeDirSettings.tsx) 管理；
   `src/shared/api/api.ts` 的 `download*` 封装。
 - ffmpeg：Tauri `externalBin: bin/ffmpeg`，由 `scripts/fetch-ffmpeg.mjs` 准备
@@ -118,6 +118,13 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
    这两个操作都是同一个全局任务，`tasks.json` 的 `followUp` 记录是否清理、是否依赖原成片和来源视频源。
    下载完成后任务转为 `append`；每一步按最新索引跳过已合并的集，中断后点「继续下载」接着完成。
    启动后停留在「已下载」栏并在条目内显示进度；该视频已有任务时两个按钮不可用。
+9. 同时下载上限：设置「存储」里的「同时下载的视频数」可选 1–5，默认 1，存于 `hghubx_download_concurrency_v1`，
+   缺失或非法值按 1 处理。每个视频的下载任务占一个名额，同一视频内逐集下载。超出上限的任务按加入顺序排队，
+   在下载面板、选集网格和下载库显示「排队中」，不显示进度条；排队任务保持 `running` 并标记 `queued`，
+   交接期间 Android 后台保活不中断。任务完成或最终失败后释放名额。「补充更新并合并」在下载和随后的合并期间占用同一名额；
+   单独的合并、导出任务直接执行，不占名额。调高上限立即启动排队任务；调低时已开始的任务继续完成。
+   排队任务可在「下载任务」栏移除；删除该视频的全部下载也会取消排队。入队时记下当前视频源，
+   执行时作为 `download_episodes` 的 `sourceId` 传入。排队状态只在内存中，退出应用后任务恢复为已暂停。
 
 ## 失败行为
 
@@ -145,6 +152,7 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
 - Android 下载进行中切到其他应用时，任务继续，不得因进程休眠或 WebView 暂停而报视频源脚本超时。
 - iOS 与 HarmonyOS 切到其他应用后系统会挂起进程，进行中的下载会中断，任务保留为已暂停，可手动继续。
 - 退出应用后，未完成任务仍出现在下载库，除非用户点「移除」；重开后不自动开始，须手动继续。
+- 同时下载上限保存失败时保留原值并提示。排队期间切换视频源后，该任务轮到执行时失败并释放名额，不从新源下载。
 - 断点续传失败时该集重新下载；已写入索引且结构上已是明文的完整单集不重下。
 
 ## 验证命令

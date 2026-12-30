@@ -37,6 +37,7 @@ export function EpisodesPanel({ videoId, seasonPicker, title = "", episodes, cur
   const downloadProgress = downloadTask?.progress ?? null;
   const downloadProgressLabel = !downloadTask
     ? ""
+    : downloadTask.queued ? tr("download.queued")
     : !downloadTask.running
       ? (downloadTask.kind === "download" ? tr("download.pausedEp", downloadProgress?.ep ?? downloadTask.eps[0] ?? 0) : tr("download.paused"))
       : downloadProgress?.phase === "merge" || downloadTask.kind !== "download"
@@ -130,7 +131,7 @@ export function EpisodesPanel({ videoId, seasonPicker, title = "", episodes, cur
           <div className="text-[12px] text-mut tabular-nums mb-1">
             {downloadProgressLabel}{downloadPercent != null ? ` ${downloadPercent.toFixed(0)}%` : ""}
           </div>
-          <DownloadProgressBar percent={downloadPercent} label={tr("download.progressLabel")} />
+          {!downloadTask.queued && <DownloadProgressBar percent={downloadPercent} label={tr("download.progressLabel")} />}
           {downloadTask.error && <div className="mt-1 text-[12px] text-red-500">{trDynamic(downloadTask.error)}</div>}
         </Button>
       )}

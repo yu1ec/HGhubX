@@ -70,7 +70,7 @@ export function DownloadPanel({ videoId, title, episodes, onClose }: {
   const downloadedSelected = unmergedSelected.filter((ep) => byEp.get(ep)?.path);
   const progress = task?.progress ?? null;
   const percent = task ? downloadTaskPercent(task) : null;
-  const progressLabel = !task?.running
+  const progressLabel = task?.queued ? tr("download.queued") : !task?.running
     ? (task?.kind === "download" ? tr("download.pausedEp", progress?.ep ?? task?.eps[0] ?? 0) : tr("download.paused"))
     : progress?.phase === "merge" || task?.kind !== "download"
       ? tr("download.merging")
@@ -103,7 +103,7 @@ export function DownloadPanel({ videoId, title, episodes, onClose }: {
           <div className="text-[12px] text-mut tabular-nums mb-1">
             {progressLabel}{percent != null ? ` ${percent.toFixed(0)}%` : ""}
           </div>
-          <DownloadProgressBar percent={percent} label={tr("download.progressLabel")} />
+          {!task.queued && <DownloadProgressBar percent={percent} label={tr("download.progressLabel")} />}
           {!busy && (
             <Button onClick={() => void run(task.kind, task.eps, true)}
               className="mt-2 text-[12px] text-primary pressable">{tr("download.resume")}</Button>

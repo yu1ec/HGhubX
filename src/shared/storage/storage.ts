@@ -26,6 +26,7 @@ export const STORAGE_KEYS = {
   dynamicColorCache: "hghubx_dynamic_color_cache_v1",
   backgroundPlay: "hghubx_bg_play_v1",
   autoPip: "hghubx_auto_pip_v1",
+  downloadConcurrency: "hghubx_download_concurrency_v1",
   miniPip: "hghubx_mini_pip_v1",
   sourceCoverAspect: "hghubx_source_cover_aspect_v1",
   portraitDock: "hghubx_portrait_dock",

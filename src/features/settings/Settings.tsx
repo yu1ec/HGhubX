@@ -44,6 +44,7 @@ import { IBack, IBoltF, IBroom, IChevR, ICompress, IDesignSpec, IFileText, IFilm
 import { formatLocaleOptionSummary, getLocaleMeta, N_, tr, trDynamic, useLocale } from "../../shared/i18n";
 import LanguageSettings from "./LanguageSettings";
 import MergeDirSettings from "./MergeDirSettings";
+import { DOWNLOAD_CONCURRENCY_OPTIONS, setDownloadConcurrency, useDownloadConcurrency } from "../download/downloadTasks";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
 import { matchSettingGroups, SETTING_GROUP_TITLES, type SettingGroup } from "./settingsSearch";
 
@@ -176,6 +177,7 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
   const { capabilities, activeSource } = useSourceState();
   const { stack } = useNavigationStack();
   const toast = useToast();
+  const downloadConcurrency = useDownloadConcurrency();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const scrolledRef = useRef(false);
@@ -1021,6 +1023,29 @@ export default function Settings({ onBack, wide, initialSection }: { onBack?: ()
                 <div className="text-[14px] font-semibold text-on tabular-nums mt-0.5">{tr("settings.favoritesWatchHistoryItems", favs.length, history.length)}</div>
               </div>
             </div>
+            {platform !== "ios" && (
+              <div className="ios-settings-row flex-wrap">
+                <span className="ios-setting-icon"><ILayers size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("download.maxConcurrent")}</div>
+                </div>
+                <div className="basis-full pt-0.5">
+                  <SettingsOptionPicker
+                    ariaLabel={tr("download.maxConcurrent")}
+                    desktopClassName={wideDesktop ? "is-compact" : "w-full"}
+                    activeIndex={DOWNLOAD_CONCURRENCY_OPTIONS.indexOf(downloadConcurrency)}
+                    options={DOWNLOAD_CONCURRENCY_OPTIONS.map((n) => ({
+                      key: n,
+                      label: String(n),
+                      active: downloadConcurrency === n,
+                      onSelect: () => {
+                        try { setDownloadConcurrency(n); } catch { toast(tr("settings.failedToSavePleaseRetry"), "info"); }
+                      },
+                    }))}
+                  />
+                </div>
+              </div>
+            )}
             {platform !== "ios" && <MergeDirSettings />}
             <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><ICompress size={16} /></span>

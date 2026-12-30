@@ -117,6 +117,7 @@ const BASE_KEYWORDS: Record<SettingGroup, KeywordSpec> = {
     localized: [
       N_("settings.group.storage"),
       N_("settings.localLibrary"),
+      N_("download.maxConcurrent"),
       N_("download.mergeDir"),
       N_("download.chooseMergeDir"),
       N_("settings.cacheLimit"),

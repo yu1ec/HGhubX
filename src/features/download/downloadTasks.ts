@@ -4,6 +4,7 @@ import { api } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { N_, tr } from "../../shared/i18n";
 import type { DownloadFollowUp, DownloadProgress, DownloadTaskRecord } from "../../shared/api/types";
+import { readStorage, STORAGE_KEYS } from "../../shared/storage/storage";
 
 type AndroidDownloadBridge = {
   setDownloadKeepAlive?: (active: boolean, title: string, text: string, channel: string) => void;
@@ -51,6 +52,8 @@ export type DownloadTask = {
   progress: DownloadProgress | null;
   error: string;
   running: boolean;
+  /** 排队中的任务仍算 running，沿用防重复启动与后台保活。 */
+  queued: boolean;
   followUp: DownloadFollowUp | null;
 };
 
@@ -92,6 +95,7 @@ function fromRecord(record: DownloadTaskRecord): DownloadTask {
     eps: record.eps,
     error: record.error,
     running: false,
+    queued: false,
     followUp: record.followUp ?? null,
     progress: percent == null && record.ep == null ? null : {
       phase: record.kind === "download" ? "episode" : "merge",
@@ -152,9 +156,46 @@ export function setDownloadPanelOpen(videoId: number, open: boolean) {
   else openDownloadPanels.delete(videoId);
 }
 
+export const DOWNLOAD_CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5];
+
+let concurrency = DOWNLOAD_CONCURRENCY_OPTIONS.find((n) => String(n) === readStorage(STORAGE_KEYS.downloadConcurrency)) ?? 1;
+let activeDownloads = 0;
+type Waiter = { id: string; saved: Promise<void>; settle: (granted: boolean) => void };
+let waiters: Waiter[] = [];
+
+function scheduleDownloads() {
+  while (waiters.length && activeDownloads < concurrency) {
+    const waiter = waiters.shift()!;
+    activeDownloads += 1;
+    tasks = tasks.map((task) => task.id === waiter.id ? { ...task, queued: false } : task);
+    waiter.settle(true);
+  }
+  emit();
+}
+
+const getConcurrency = () => concurrency;
+
+export function useDownloadConcurrency() {
+  return useSyncExternalStore(subscribe, getConcurrency, getConcurrency);
+}
+
+/** 写入失败时抛出并保留原上限。 */
+export function setDownloadConcurrency(value: number) {
+  localStorage.setItem(STORAGE_KEYS.downloadConcurrency, String(value));
+  concurrency = value;
+  scheduleDownloads();
+}
+
 export async function dismissDownloadTask(id: string) {
   tasks = tasks.filter((task) => task.id !== id);
   emit();
+  const waiter = waiters.find((item) => item.id === id);
+  if (waiter) {
+    waiters = waiters.filter((item) => item !== waiter);
+    waiter.settle(false);
+    // 等入队时的写入结束再删，避免排队任务又被写回磁盘。
+    await waiter.saved;
+  }
   try { await api.downloadRemoveTask(id, true); } catch { /* 界面已移除，磁盘任务下次启动再清 */ }
 }
 
@@ -171,7 +212,7 @@ async function withRetry(attempts: number, run: () => Promise<unknown>) {
 }
 
 /** 每次按最新索引计算待办，中断后续传不会重复下载或合并。 */
-async function runFollowUp(task: DownloadTask, followUp: DownloadFollowUp, channel: Channel<DownloadProgress>) {
+async function runFollowUp(task: DownloadTask, followUp: DownloadFollowUp, channel: Channel<DownloadProgress>, queuedSource: string | null) {
   const { videoId, eps } = task;
   const title = task.title || String(videoId);
   const pending = async () => {
@@ -182,7 +223,7 @@ async function runFollowUp(task: DownloadTask, followUp: DownloadFollowUp, chann
   };
   const toDownload = await pending();
   if (task.kind === "download" && toDownload.length) {
-    await withRetry(3, () => api.downloadEpisodes(videoId, title, toDownload, null, true, channel, followUp.sourceId));
+    await withRetry(3, () => api.downloadEpisodes(videoId, title, toDownload, null, true, channel, followUp.sourceId || queuedSource));
   }
   const merging: DownloadTask = { ...task, kind: "append", progress: null };
   tasks = tasks.map((item) => item.id === task.id ? merging : item);
@@ -205,15 +246,31 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
   const existing = tasks.find((task) => task.videoId === videoId);
   const id = existing?.id ?? `${videoId}-${Date.now()}`;
   tasks = tasks.filter((task) => task.videoId !== videoId);
+  const limited = kind === "download";
+  const queued = limited && activeDownloads >= concurrency;
   const next: DownloadTask = {
-    id, videoId, title, kind, eps, progress: existing?.progress ?? null, error: "", running: true,
+    id, videoId, title, kind, eps, progress: existing?.progress ?? null, error: "", running: true, queued,
     followUp: followUp ?? (resume ? existing?.followUp ?? null : null),
   };
   tasks = [...tasks, next];
+  // 名额与排队顺序在首个 await 前确定。
+  let holdsSlot = limited && !queued;
+  if (holdsSlot) activeDownloads += 1;
+  const saved = persistTask(next);
+  const turn = queued
+    ? new Promise<boolean>((settle) => { waiters.push({ id, saved, settle }); })
+    : Promise.resolve(true);
+  // 排队期间可能切换视频源，记下入队时的源交给后端核对。
+  const sourceAtEnqueue = queued
+    ? api.sourceState().then((state) => state?.activeSourceId ?? null, () => null)
+    : Promise.resolve(null);
   emit();
   retainDownloadKeepAlive();
   try {
-    await persistTask(next);
+    await saved;
+    holdsSlot = (await turn) && limited;
+    if (queued && !holdsSlot) return;
+    const queuedSource = await sourceAtEnqueue;
     const channel = new Channel<DownloadProgress>();
     let lastPersist = 0;
     channel.onmessage = (progress) => {
@@ -231,11 +288,11 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
     const attempts = kind === "download" ? 3 : 2;
     let lastError: unknown;
     if (next.followUp) {
-      try { await runFollowUp(next, next.followUp, channel); } catch (e) { lastError = e ?? new Error(); }
+      try { await runFollowUp(next, next.followUp, channel, queuedSource); } catch (e) { lastError = e ?? new Error(); }
     }
     for (let attempt = 0; !next.followUp && attempt < attempts; attempt += 1) {
       try {
-        if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume || attempt > 0, channel);
+        if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume || attempt > 0, channel, queuedSource);
         else if (kind === "merge") await api.downloadMerge(videoId, title || String(videoId), eps, channel);
         else await api.downloadAppend(videoId, title || String(videoId), eps, channel);
         lastError = undefined;
@@ -261,6 +318,10 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
       throw lastError;
     }
   } finally {
+    if (holdsSlot) {
+      activeDownloads -= 1;
+      scheduleDownloads();
+    }
     releaseDownloadKeepAlive();
   }
 }

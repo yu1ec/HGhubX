@@ -1151,6 +1151,8 @@ pub fn run() {
             download::download_ffmpeg,
             download::download_list,
             download::download_episodes,
+            download::download_pause,
+            download::download_set_episode_concurrency,
             download::download_tasks,
             download::download_save_task,
             download::download_remove_task,

@@ -23,8 +23,12 @@ pnpm build
 pnpm test:smoke
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 make check
+make android-apk
+make android-install
 ```
 
+- `make android-apk`：本机准备 Android 标准版工具链（pnpm、`platforms;android-36`、`ndk;28.2.13676358`、Rust `aarch64-linux-android`）并编译 **debug** APK 到 `artifacts/`；不替代 CI/CD 正式签名发布。环境类网络步骤默认 `ANDROID_USE_PROXY=auto`（失败后用 `ANDROID_PROXY`，默认 `http://127.0.0.1:7890`）。详见 [`docs/subsystems/build-release.md`](docs/subsystems/build-release.md)。
+- `make android-install`：把 `artifacts/` 里当前版本的标准版 debug APK 经 adb 装到已连接设备；仅一台就绪设备时直接安装，多台时列出供选择后再装。可用 `ANDROID_SERIAL` 指定设备。不重新编译；缺包时先跑 `make android-apk`。
 - `pnpm build` 通过 `scripts/typecheck.mjs` 并行按 `tsconfig.json`、`tsconfig.node.json` 和 `tsconfig.tests.json` 执行三次 TypeScript 检查，再执行 Vite 构建；已前置完成类型检查的构建可用 `pnpm run build:web` 仅执行 Vite 构建。
 - `pnpm test:smoke` 运行不需要 ffmpeg、真实 Tauri 宿主或上游网络的稳定浏览器用例。
 - `make check` 当前执行 `test-rust`、`test-web`、`i18n`、`docs`、`budget`、`release-check`、`purity`、`workflows`；**不包含** `test:smoke` 与 TV 验收。

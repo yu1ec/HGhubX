@@ -24,6 +24,7 @@ import { useFeedKeyboard } from "./useFeedKeyboard";
 import FeedItemChrome, { FeedEmpty, FeedSkippingBlocked, FeedTagGatePending } from "./FeedItemChrome";
 import { FeedMobileTopTools, FeedPlayerShellChrome } from "./FeedPlayerShellChrome";
 import { tr } from "../../shared/i18n";
+import { localPlayCapabilities, type LocalPlayMode } from "../download/localPlayback";
 
 const InplaceSearch = lazy(() => import("../search/InplaceSearch").then((m) => ({ default: m.InplaceSearch })));
 const TagBlockMenu = lazy(() => import("../../shared/ui/TagBlockMenu").then((m) => ({ default: m.TagBlockMenu })));
@@ -44,11 +45,12 @@ type Props = {
   /** 从观看记录续播：起始集数与秒数 */
   startEp?: number;
   startTime?: number;
+  localPlay?: LocalPlayMode;
 };
 
 export default function Feed({
   videoIds, startIndex = 0, title = "", mode, kind = "video", active, bottomInset,
-  onBack, onNearEnd, onBlocked, startEp, startTime,
+  onBack, onNearEnd, onBlocked, startEp, startTime, localPlay,
 }: Props) {
   const { isLiked, isFav, setLiked, setCollected, setFollowing, toggleFollowLocal, actionPending, accountScope, accountGeneration, addHistory, user, history, follows } = useAccount();
   const { muted, setMuted, volume, setVolume } = usePlaybackAudio();
@@ -64,7 +66,8 @@ export default function Feed({
   const holdGuide = useMobileHoldGuide();
   const contentPreferences = useContentPreferences();
   const { preferences, revision, blockReason } = contentPreferences;
-  const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
+  const localCaps = localPlayCapabilities(localPlay);
+  const filtering = localCaps.filtering && !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const [tagMenu, setTagMenu] = useState(false);
   const [searching, setSearching] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -74,9 +77,9 @@ export default function Feed({
   if (shortcutsOpen) shortcutsMounted.current = true;
   const [tagSelection, setTagSelection] = useState<string[]>([]);
   const [originEpoch, setOriginEpoch] = useState(0);
-  const canPlayMedia = Boolean(capabilities.playback.hls || capabilities.playback.mp4 || capabilities.playback.flv);
-  const preferDirect = Boolean(capabilities.playback.mp4 && !capabilities.playback.hls && !capabilities.playback.flv);
-  const preferFlv = Boolean(capabilities.playback.flv && !capabilities.playback.hls && !capabilities.playback.mp4);
+  const canPlayMedia = localCaps.canPlayMedia || Boolean(capabilities.playback.hls || capabilities.playback.mp4 || capabilities.playback.flv);
+  const preferDirect = localCaps.preferDirect || Boolean(capabilities.playback.mp4 && !capabilities.playback.hls && !capabilities.playback.flv);
+  const preferFlv = !localPlay && Boolean(capabilities.playback.flv && !capabilities.playback.hls && !capabilities.playback.mp4);
   useEffect(() => { if (active && !preferDirect && !preferFlv) preloadHls(); }, [active, preferDirect, preferFlv]);
 
   const cacheIdsRef = useRef<number[]>(videoIds);
@@ -90,7 +93,7 @@ export default function Feed({
 
   const { details, putDetail, detailsRef, posts, putPost, postsRef, tagsByKey, requestDetail, effectiveVideoIds } = useFeedDetails({
     videoIds, mode, kind, activeSourceRev, accountScope, accountGeneration: accountGeneration(), lineEpoch, originEpoch, filtering, revision,
-    blockReason, checked, tagErrors,
+    blockReason, checked, tagErrors, localPlay,
   });
 
   const playerRootRef = useRef<HTMLDivElement>(null);
@@ -107,7 +110,7 @@ export default function Feed({
   const playbackClock = useMemo(() => createPlaybackClock(), []);
   const [duration, setDuration] = useState(0);
   const [vsize, setVsize] = useState({ key: "", scope: "", w: 0, h: 0 });
-  const autoNextEpisode = prefs.autoplayMode !== "off";
+  const autoNextEpisode = prefs.autoplayMode !== "off" && localPlay !== "merged";
   const [paused, setPaused] = useState(false);
   const [controlsLocked, setControlsLocked] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -140,7 +143,7 @@ export default function Feed({
   } = useFeedViewport({
     playerRootRef, boxRef, videoRef, pinchRef, videoIds, effectiveVideoIds, startIndex, mode, kind, active,
     isItemAllowed, isDesktop, fs, setFs, setClean, paused, wake, swipeEp, epMap: episodeState.epMap, setEpMap: episodeState.setEpMap,
-    details, canSelectEpisodes: capabilities.detail.episodes, setPanel, onNearEnd, toast,
+    details, canSelectEpisodes: localPlay ? localCaps.canSelectEpisodes : capabilities.detail.episodes, setPanel, onNearEnd, toast,
   });
 
   const curId = effectiveVideoIds[index];
@@ -203,8 +206,8 @@ export default function Feed({
   const { currentEpisode, nextEpisodeNum, retryStream, retryStreamInteractive, allowInteractivePlayback, handleStreamError, markStreamHealthy, playQualities, danmaku } = useFeedMediaLoader({
     active, interactiveOnOpen: mode === "context" && curId === videoIds[startIndex],
     mounted, mode, kind, index, effectiveVideoIds, curId, curEp, nextVideoId, episodes,
-    accountScope, lineEpoch, activeSourceRev, browserMode: activeSource?.networkMode === "browser", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked,
-    canPlayHls: capabilities.playback.hls, canPlayMp4: capabilities.playback.mp4, canPlayFlv: Boolean(capabilities.playback.flv), canRelated: capabilities.detail.related,
+    accountScope, lineEpoch, activeSourceRev, browserMode: activeSource?.networkMode === "browser", proxyRetry, setProxyRetry, setOriginEpoch, filtering, allowed, blockReason, onBlocked, localPlay,
+    canPlayHls: localPlay ? localCaps.canPlayHls : capabilities.playback.hls, canPlayMp4: localPlay ? localCaps.canPlayMp4 : capabilities.playback.mp4, canPlayFlv: localPlay ? localCaps.canPlayFlv : Boolean(capabilities.playback.flv), canRelated: localPlay ? localCaps.canRelated : capabilities.detail.related,
     preferDirect, preferFlv, preferHevc, selectedQualityId, skipIntroSecs: prefs.skipIntroSecs, skipOutroSecs: prefs.skipOutroSecs, autoNextEpisode, panel, seatedDetail, relatedKey, permissionKey,
     playKey, playingKey, setPlayingKey, playUrl: (preferHevc && hevcUrl ? hevcUrl : mainUrl), paused, duration, err, setErr, setWaiting, videoRef, playbackClock,
     actionContext, playGuard, idsRef, details, detailsRef, postsRef, checkedRef, tagErrorsRef,

@@ -4091,6 +4091,12 @@ pub(crate) async fn serve_segment(
     origin: &str,
     preheat: bool,
 ) -> Response<MediaBody> {
+    if crate::download::is_local_download_url(url) {
+        if preheat {
+            return respond_body(204, "application/octet-stream", MediaBody::Static(b""), "no-store");
+        }
+        return crate::download::serve_local_download(url, range);
+    }
     if crate::media_referer::is_inline_media_url(url) {
         if let Some((text, base_url)) = crate::media_referer::resolve_inline_playlist(url) {
             let base = base_url.as_deref().unwrap_or("");
@@ -5165,6 +5171,17 @@ pub(crate) async fn open_stream_segment(
     head: bool,
 ) -> StreamDecision {
     let (target, preheat, _, _) = parse_route_query(query);
+    if crate::download::is_local_download_url(&target) {
+        if preheat {
+            return StreamDecision::Buffered(respond_body(
+                204,
+                "application/octet-stream",
+                MediaBody::Static(b""),
+                "no-store",
+            ));
+        }
+        return StreamDecision::Buffered(crate::download::serve_local_download(&target, range));
+    }
     if target.is_empty() || preheat || crate::media_referer::is_inline_media_url(&target) {
         return StreamDecision::FallbackToBuffered;
     }

@@ -54,7 +54,15 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
   `generate-ios-icons.mjs`、`sync-ios-icons.mjs`、`patch-ios-splash.mjs`、
   `sync-android-icons.mjs`（同步 `src-tauri/icons/android/` 含 Android 13+ Material You 单色自适应图层 `drawable/ic_launcher_monochrome.xml` 与 `mipmap-anydpi-v26/ic_launcher*.xml`）、`patch-android-splash.mjs`。
 - 本地入口：[`Makefile`](../../Makefile) 的 `check`、`test-rust`、`test-web`、`test-tv`、`test-smoke`、
-  `i18n`、`docs`、`budget`、`release-check`、`purity`、`workflows`。
+  `i18n`、`docs`、`budget`、`release-check`、`purity`、`workflows`；标准版 Android 本机 debug APK 用
+  `make android-apk`（`make android-env` 仅装依赖与 SDK/NDK，`make android-build` 仅编译；默认 `ANDROID_ABI=aarch64`，
+  产物在 `artifacts/HGhubX_<version>_<abi>-debug.apk`，与 CI 无 `ANDROID_KEY_*` 时的 debug 构建一致）。装到已连接设备用
+  `make android-install`：只处理 adb 状态为 `device` 的目标；仅一台时直接 `adb install -r`，多台时列出序列号与型号供选择后再装；
+  可用 `ANDROID_SERIAL` 指定设备。不重新编译；缺当前版本 debug APK 时失败并提示先跑 `make android-apk`。多份 APK 时按设备
+  `ro.product.cpu.abi` 匹配文件名中的 ABI，无法唯一确定则失败并列出候选。环境下载可设
+  `ANDROID_USE_PROXY`（默认 `auto`：直连失败再用 `ANDROID_PROXY`，默认 `http://127.0.0.1:7890`）或 `ANDROID_USE_PROXY=1`
+  全程走代理；SDK 路径可设 `ANDROID_SDK_ROOT`。实现见 [`scripts/setup-android-host.sh`](../../scripts/setup-android-host.sh)
+  与 [`scripts/install-android-apk.sh`](../../scripts/install-android-apk.sh)。
 
 ## 主运行时路径
 

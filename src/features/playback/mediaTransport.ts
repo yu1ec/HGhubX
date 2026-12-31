@@ -41,6 +41,7 @@ export function isDirectMediaUrl(src: string, preferDirect = false): boolean {
     if (parsed.href.startsWith(`${LOCAL}/`)) {
       return parsed.pathname === "/seg";
     }
+    if (parsed.protocol === "hg-local:") return true;
     if (HLS_PLAYLIST_EXT_RE.test(parsed.pathname)) return false;
     if (DIRECT_MEDIA_EXT_RE.test(parsed.pathname)) return true;
     const mimeHint = parsed.searchParams.get("mime_type") || parsed.searchParams.get("mime") || parsed.searchParams.get("content_type");

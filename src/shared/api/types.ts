@@ -58,12 +58,19 @@ export type VideoDownloads = {
   merged: MergedFile[];
 };
 
+export type DownloadEpisodeProgress = {
+  ep: number;
+  status: "waiting" | "downloading" | "done";
+  percent: number | null;
+};
+
 export type DownloadProgress = {
   phase: "episode" | "merge" | "done" | "error";
   ep: number | null;
   done: number;
   total: number;
   percent: number | null;
+  episodes?: DownloadEpisodeProgress[] | null;
 };
 
 export type DownloadMergeDir = {
@@ -89,6 +96,7 @@ export type DownloadTaskRecord = {
   error: string;
   ep: number | null;
   percent: number | null;
+  episodeConcurrency?: number;
   followUp?: DownloadFollowUp | null;
 };
 

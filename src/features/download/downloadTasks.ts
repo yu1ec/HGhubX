@@ -3,7 +3,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { api } from "../../shared/api/api";
 import { formatUserError } from "../../shared/api/errorFormat";
 import { N_, tr } from "../../shared/i18n";
-import type { DownloadFollowUp, DownloadProgress, DownloadTaskRecord } from "../../shared/api/types";
+import type { DownloadEpisodeProgress, DownloadFollowUp, DownloadProgress, DownloadTaskRecord } from "../../shared/api/types";
 import { readStorage, STORAGE_KEYS } from "../../shared/storage/storage";
 
 type AndroidDownloadBridge = {
@@ -55,6 +55,13 @@ export type DownloadTask = {
   /** 排队中的任务仍算 running，沿用防重复启动与后台保活。 */
   queued: boolean;
   followUp: DownloadFollowUp | null;
+  episodeConcurrency: number;
+  episodeProgress: DownloadEpisodeProgress[];
+};
+
+const clampEpisodeConcurrency = (value: number | undefined) => {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 5 ? n : 1;
 };
 
 let tasks: DownloadTask[] = [];
@@ -81,6 +88,7 @@ function recordOf(task: DownloadTask): DownloadTaskRecord {
     error: task.error,
     ep: task.progress?.ep ?? task.eps[0] ?? null,
     percent: task.progress?.percent ?? null,
+    episodeConcurrency: task.episodeConcurrency,
     followUp: task.followUp,
   };
 }
@@ -97,6 +105,8 @@ function fromRecord(record: DownloadTaskRecord): DownloadTask {
     running: false,
     queued: false,
     followUp: record.followUp ?? null,
+    episodeConcurrency: clampEpisodeConcurrency(record.episodeConcurrency),
+    episodeProgress: record.eps.map((ep) => ({ ep, status: "waiting" as const, percent: null })),
     progress: percent == null && record.ep == null ? null : {
       phase: record.kind === "download" ? "episode" : "merge",
       ep: record.ep,
@@ -186,6 +196,38 @@ export function setDownloadConcurrency(value: number) {
   scheduleDownloads();
 }
 
+export async function pauseDownloadTask(id: string) {
+  const task = tasks.find((item) => item.id === id);
+  if (!task) return;
+  if (task.queued) {
+    const waiter = waiters.find((item) => item.id === id);
+    if (waiter) {
+      waiters = waiters.filter((item) => item !== waiter);
+      waiter.settle(false);
+    }
+    tasks = tasks.map((item) => item.id === id ? { ...item, running: false, queued: false } : item);
+    emit();
+    const paused = tasks.find((item) => item.id === id);
+    if (paused) await persistTask(paused);
+    return;
+  }
+  if (!task.running) return;
+  try { await api.downloadPause(task.videoId); } catch { /* 后端暂停失败时仍等当前请求结束 */ }
+}
+
+export async function setTaskEpisodeConcurrency(id: string, value: number) {
+  const next = clampEpisodeConcurrency(value);
+  const task = tasks.find((item) => item.id === id);
+  if (!task) return;
+  tasks = tasks.map((item) => item.id === id ? { ...item, episodeConcurrency: next } : item);
+  emit();
+  const current = tasks.find((item) => item.id === id);
+  if (current) await persistTask(current);
+  if (task.running && !task.queued) {
+    try { await api.downloadSetEpisodeConcurrency(task.videoId, next); } catch { /* 运行中调整失败时下次继续仍用已保存值 */ }
+  }
+}
+
 export async function dismissDownloadTask(id: string) {
   tasks = tasks.filter((task) => task.id !== id);
   emit();
@@ -199,13 +241,17 @@ export async function dismissDownloadTask(id: string) {
   try { await api.downloadRemoveTask(id, true); } catch { /* 界面已移除，磁盘任务下次启动再清 */ }
 }
 
+function isPausedError(error: unknown) {
+  return String(error).includes("error.downloadPaused") || formatUserError(error).includes("error.downloadPaused");
+}
+
 async function withRetry(attempts: number, run: () => Promise<unknown>) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       await run();
       return;
     } catch (e) {
-      if (attempt + 1 >= attempts) throw e;
+      if (isPausedError(e) || attempt + 1 >= attempts) throw e;
       await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
     }
   }
@@ -223,7 +269,7 @@ async function runFollowUp(task: DownloadTask, followUp: DownloadFollowUp, chann
   };
   const toDownload = await pending();
   if (task.kind === "download" && toDownload.length) {
-    await withRetry(3, () => api.downloadEpisodes(videoId, title, toDownload, null, true, channel, followUp.sourceId || queuedSource));
+    await withRetry(3, () => api.downloadEpisodes(videoId, title, toDownload, null, true, channel, followUp.sourceId || queuedSource, task.episodeConcurrency));
   }
   const merging: DownloadTask = { ...task, kind: "append", progress: null };
   tasks = tasks.map((item) => item.id === task.id ? merging : item);
@@ -251,6 +297,8 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
   const next: DownloadTask = {
     id, videoId, title, kind, eps, progress: existing?.progress ?? null, error: "", running: true, queued,
     followUp: followUp ?? (resume ? existing?.followUp ?? null : null),
+    episodeConcurrency: existing?.episodeConcurrency ?? 1,
+    episodeProgress: eps.map((ep) => ({ ep, status: "waiting" as const, percent: null })),
   };
   tasks = [...tasks, next];
   // 名额与排队顺序在首个 await 前确定。
@@ -276,7 +324,17 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
     channel.onmessage = (progress) => {
       // 后续步骤的下载完成消息晚到时，不覆盖合并阶段。
       if (next.followUp && progress.phase === "done") return;
-      tasks = tasks.map((task) => task.id === id ? { ...task, progress } : task);
+      tasks = tasks.map((task) => {
+        if (task.id !== id) return task;
+        const episodeProgress = progress.episodes?.length
+          ? progress.episodes
+          : progress.ep != null
+            ? task.episodeProgress.map((item) => item.ep === progress.ep
+              ? { ...item, status: progress.percent === 100 ? "done" as const : "downloading" as const, percent: progress.percent }
+              : item)
+            : task.episodeProgress;
+        return { ...task, progress, episodeProgress };
+      });
       emit();
       const now = Date.now();
       if (now - lastPersist >= 1000) {
@@ -292,14 +350,14 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
     }
     for (let attempt = 0; !next.followUp && attempt < attempts; attempt += 1) {
       try {
-        if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume || attempt > 0, channel, queuedSource);
+        if (kind === "download") await api.downloadEpisodes(videoId, title || String(videoId), eps, null, resume || attempt > 0, channel, queuedSource, next.episodeConcurrency);
         else if (kind === "merge") await api.downloadMerge(videoId, title || String(videoId), eps, channel);
         else await api.downloadAppend(videoId, title || String(videoId), eps, channel);
         lastError = undefined;
         break;
       } catch (e) {
         lastError = e;
-        if (attempt + 1 >= attempts) break;
+        if (isPausedError(e) || attempt + 1 >= attempts) break;
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
       }
     }
@@ -308,7 +366,29 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
       emit();
       try { await api.downloadRemoveTask(id, false); } catch { /* 完成后索引已写入 */ }
       window.dispatchEvent(new Event("hg:downloads-changed"));
+      if (kind === "download" && !next.followUp) {
+        try {
+          const detail = await api.video(videoId);
+          const listed = Array.isArray(detail?.episodes) ? detail.episodes : [];
+          if (listed.length === 1) {
+            const only = Number(listed[0]?.ep_num);
+            const video = (await api.downloadList()).find((item) => item.videoId === videoId);
+            if (Number.isInteger(only) && video && !video.merged.length && video.episodes[only]?.path) {
+              await startDownloadTask("merge", videoId, title || String(videoId), [only]);
+            }
+          }
+        } catch { /* 自动合并失败时留在已下载，可手动合并 */ }
+      }
     } else {
+      const paused = isPausedError(lastError);
+      if (paused) {
+        tasks = tasks.map((task) => task.id === id ? { ...task, error: "", running: false, queued: false } : task);
+        emit();
+        const current = tasks.find((task) => task.id === id);
+        if (current) await persistTask(current);
+        window.dispatchEvent(new Event("hg:downloads-changed"));
+        return;
+      }
       const error = formatUserError(lastError);
       tasks = tasks.map((task) => task.id === id ? { ...task, error, running: false } : task);
       emit();

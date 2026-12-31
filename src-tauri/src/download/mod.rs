@@ -17,17 +17,21 @@ use aes::cipher::{BlockDecrypt, KeyInit};
 use aes::Aes128;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
 use crate::api::Api;
 use crate::i18n_err;
 use crate::media_decrypt::StreamDecryptPlan;
-use std::sync::Arc;
+
+mod local_media;
+pub(crate) use local_media::{is_local_download_url, serve_local_download};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,12 +70,23 @@ pub struct VideoDownloads {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DownloadEpisodeProgress {
+    pub ep: u32,
+    /// waiting | downloading | done
+    pub status: &'static str,
+    pub percent: Option<f64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
     pub phase: &'static str, // "episode" | "merge" | "done" | "error"
     pub ep: Option<u32>,
     pub done: u32,
     pub total: u32,
     pub percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episodes: Option<Vec<DownloadEpisodeProgress>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,10 +101,15 @@ pub struct DownloadTaskRecord {
     pub error: String,
     pub ep: Option<u32>,
     pub percent: Option<f64>,
+    /// 该任务同时下载的剧集数，缺省或非法值按 1。
+    #[serde(default = "default_episode_concurrency")]
+    pub episode_concurrency: u32,
     /// 下载库一键任务的后续步骤：下载完成后合并，可选清理单集
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up: Option<DownloadFollowUp>,
 }
+
+fn default_episode_concurrency() -> u32 { 1 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,9 +119,54 @@ pub struct DownloadFollowUp {
     pub source_id: Option<String>,
 }
 
-type Index = BTreeMap<i64, VideoDownloads>;
+pub(super) type Index = BTreeMap<i64, VideoDownloads>;
 
-fn root(app: &AppHandle) -> Result<PathBuf, String> {
+fn index_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn pause_flags() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
+    static FLAGS: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
+    FLAGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn episode_limits() -> &'static Mutex<HashMap<i64, Arc<AtomicU32>>> {
+    static LIMITS: OnceLock<Mutex<HashMap<i64, Arc<AtomicU32>>>> = OnceLock::new();
+    LIMITS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn clamp_episode_concurrency(value: u32) -> u32 {
+    value.clamp(1, 5)
+}
+
+fn pause_flag(video_id: i64) -> Arc<AtomicBool> {
+    let mut flags = pause_flags().lock().unwrap_or_else(|err| err.into_inner());
+    flags.entry(video_id).or_insert_with(|| Arc::new(AtomicBool::new(false))).clone()
+}
+
+fn episode_limit(video_id: i64, initial: u32) -> Arc<AtomicU32> {
+    let mut limits = episode_limits().lock().unwrap_or_else(|err| err.into_inner());
+    limits.entry(video_id).or_insert_with(|| Arc::new(AtomicU32::new(clamp_episode_concurrency(initial)))).clone()
+}
+
+fn paused_error() -> String {
+    i18n_err::key("error.downloadPaused")
+}
+
+fn check_paused(video_id: i64) -> Result<(), String> {
+    if pause_flag(video_id).load(Ordering::SeqCst) { Err(paused_error()) } else { Ok(()) }
+}
+
+fn is_paused_error(err: &str) -> bool {
+    err.contains("error.downloadPaused")
+}
+
+fn progress_episode(phase: &'static str, ep: Option<u32>, done: u32, total: u32, percent: Option<f64>) -> DownloadProgress {
+    DownloadProgress { phase, ep, done, total, percent, episodes: None }
+}
+
+pub(super) fn root(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("downloads");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -159,7 +224,7 @@ fn normalize_merge_dir(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn custom_merge_dir(app: &AppHandle) -> Option<PathBuf> {
+pub(super) fn custom_merge_dir(app: &AppHandle) -> Option<PathBuf> {
     load_merge_dir_config(app).dir.and_then(|d| {
         let path = PathBuf::from(d);
         path.is_absolute().then_some(path)
@@ -212,6 +277,10 @@ fn unique_merged_dest(dest_dir: &Path, file_name: &std::ffi::OsStr, video_id: i6
 }
 
 fn relocate_merged_files(app: &AppHandle, custom: Option<&Path>) -> Result<(), String> {
+    with_index_lock(|| relocate_merged_files_locked(app, custom))
+}
+
+fn relocate_merged_files_locked(app: &AppHandle, custom: Option<&Path>) -> Result<(), String> {
     let mut index = load_index(app)?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let outcome = (|| {
@@ -320,7 +389,7 @@ fn load_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Resu
     }
 }
 
-fn load_index(app: &AppHandle) -> Result<Index, String> {
+pub(super) fn load_index(app: &AppHandle) -> Result<Index, String> {
     load_json_file(&root(app)?.join("index.json"))
 }
 
@@ -330,6 +399,11 @@ fn save_index(app: &AppHandle, index: &Index) -> Result<(), String> {
     let body = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dir.join("index.json")).map_err(|e| e.to_string())
+}
+
+fn with_index_lock<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _guard = index_lock().lock().unwrap_or_else(|err| err.into_inner());
+    run()
 }
 
 fn load_tasks(app: &AppHandle) -> Result<Vec<DownloadTaskRecord>, String> {
@@ -424,11 +498,16 @@ fn ensure_paused_download_task(tasks: &mut Vec<DownloadTaskRecord>, video_id: i6
         error: String::new(),
         ep: eps.first().copied(),
         percent: None,
+        episode_concurrency: 1,
         follow_up: None,
     });
 }
 
 fn recover_orphan_downloads(app: &AppHandle) -> Result<(), String> {
+    with_index_lock(|| recover_orphan_downloads_locked(app))
+}
+
+fn recover_orphan_downloads_locked(app: &AppHandle) -> Result<(), String> {
     let dir = root(app)?;
     let mut index = load_index(app)?;
     let mut tasks = load_tasks(app)?;
@@ -723,7 +802,7 @@ fn run_ffmpeg_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, progress:
             let Ok(line) = line else { break };
             if let Some(v) = line.strip_prefix("out_time_ms=") {
                 if let Ok(ms) = v.parse::<u64>() {
-                    let _ = progress.send(DownloadProgress { phase: "merge", ep: None, done: 0, total: 0, percent: Some(ms as f64 / 1000.0) });
+                    let _ = progress.send(progress_episode("merge", None, 0, 0, Some(ms as f64 / 1000.0)));
                 }
             }
         }
@@ -850,9 +929,7 @@ fn run_ffmpeg_merge_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, wor
             let dest = tmp.join(format!("n{idx}.mp4"));
             normalize_merge_input(ffmpeg, input, &dest)?;
             normalized.push(dest);
-            let _ = progress.send(DownloadProgress {
-                phase: "merge", ep: None, done: (idx as u32) + 1, total: inputs.len() as u32, percent: None,
-            });
+            let _ = progress.send(progress_episode("merge", None, (idx as u32) + 1, inputs.len() as u32, None));
         }
         run_ffmpeg_concat(ffmpeg, &normalized, output, progress)
     })();
@@ -885,7 +962,8 @@ async fn get_bytes(url: &str, headers: &serde_json::Map<String, Value>) -> Resul
     resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
 }
 
-async fn stream_to_file(url: &str, headers: &serde_json::Map<String, Value>, dest: &Path, ep: u32, progress: &Channel<DownloadProgress>, resume: bool) -> Result<u64, String> {
+async fn stream_to_file(url: &str, headers: &serde_json::Map<String, Value>, dest: &Path, video_id: i64, ep: u32, progress: &Channel<DownloadProgress>, resume: bool) -> Result<u64, String> {
+    check_paused(video_id)?;
     let existing = if resume {
         std::fs::metadata(dest).ok().map(|m| m.len()).unwrap_or(0)
     } else { 0 };
@@ -913,19 +991,17 @@ async fn stream_to_file(url: &str, headers: &serde_json::Map<String, Value>, des
     };
     let mut done: u64 = if partial { existing } else { 0 };
     if total > 0 {
-        let _ = progress.send(DownloadProgress {
-            phase: "episode", ep: Some(ep), done: 0, total: 0,
-            percent: Some((done as f64 / total as f64 * 100.0).min(100.0)),
-        });
+        let _ = progress.send(progress_episode("episode", Some(ep), 0, 0, Some((done as f64 / total as f64 * 100.0).min(100.0))));
     }
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        check_paused(video_id)?;
         use std::io::Write;
         file.write_all(&chunk).map_err(|e| e.to_string())?;
         done += chunk.len() as u64;
-        let _ = progress.send(DownloadProgress {
-            phase: "episode", ep: Some(ep), done: 0, total: 0,
-            percent: if total > 0 { Some((done as f64 / total as f64 * 100.0).min(100.0)) } else { None },
-        });
+        let _ = progress.send(progress_episode(
+            "episode", Some(ep), 0, 0,
+            if total > 0 { Some((done as f64 / total as f64 * 100.0).min(100.0)) } else { None },
+        ));
     }
     Ok(done)
 }
@@ -1150,7 +1226,8 @@ async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, pla
     Ok((text, url.to_string()))
 }
 
-async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts_dir: &Path, ep: u32, progress: &Channel<DownloadProgress>, plan: Option<&Arc<StreamDecryptPlan>>, resume: bool) -> Result<Vec<PathBuf>, String> {
+async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts_dir: &Path, video_id: i64, ep: u32, progress: &Channel<DownloadProgress>, plan: Option<&Arc<StreamDecryptPlan>>, resume: bool) -> Result<Vec<PathBuf>, String> {
+    check_paused(video_id)?;
     if !resume {
         let _ = std::fs::remove_dir_all(parts_dir);
     }
@@ -1234,9 +1311,10 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         }
     }
     let total = parts.len() as u32;
-    let _ = progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done: 0, total, percent: Some(0.0) });
+    let _ = progress.send(progress_episode("episode", Some(ep), 0, total, Some(0.0)));
     let mut out: Vec<PathBuf> = Vec::new();
     for (idx, (is_map, uri, part_key, part_iv, part_seq)) in parts.into_iter().enumerate() {
+        check_paused(video_id)?;
         let p = if is_map {
             parts_dir.join(format!("init_{idx}.bin"))
         } else {
@@ -1246,10 +1324,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
             if looks_like_plain_hls_part(&file_prefix(&p, 188 * 5)) {
                 out.push(p);
                 let done = (idx as u32) + 1;
-                let _ = progress.send(DownloadProgress {
-                    phase: "episode", ep: Some(ep), done, total,
-                    percent: Some(done as f64 / total as f64 * 100.0),
-                });
+                let _ = progress.send(progress_episode("episode", Some(ep), done, total, Some(done as f64 / total as f64 * 100.0)));
                 continue;
             }
         }
@@ -1268,10 +1343,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
         out.push(p);
         let done = (idx as u32) + 1;
-        let _ = progress.send(DownloadProgress {
-            phase: "episode", ep: Some(ep), done, total,
-            percent: Some(done as f64 / total as f64 * 100.0),
-        });
+        let _ = progress.send(progress_episode("episode", Some(ep), done, total, Some(done as f64 / total as f64 * 100.0)));
     }
     Ok(out)
 }
@@ -1326,7 +1398,7 @@ async fn resolve_play(state: &Api, video_id: i64, ep: u32, quality_id: Option<&s
 #[tauri::command]
 pub fn download_list(app: AppHandle) -> Result<Vec<VideoDownloads>, String> {
     recover_orphan_downloads(&app)?;
-    let mut videos: Vec<_> = load_index(&app)?.into_values().collect();
+    let mut videos: Vec<_> = with_index_lock(|| load_index(&app))?.into_values().collect();
     for video in &mut videos {
         prune_missing_merged(video);
     }
@@ -1340,10 +1412,10 @@ async fn download_one_episode(
 ) -> Result<EpisodeDownload, String> {
     let (url, headers, plan) = resolve_play(state, video_id, ep, quality_id).await?;
     let dest = dir.join(format!("ep_{ep}.mp4"));
-    let _ = on_progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done, total, percent: Some(0.0) });
+    let _ = on_progress.send(progress_episode("episode", Some(ep), done, total, Some(0.0)));
     let hls = looks_like_hls_url(&url) || !looks_like_direct_media_url(&url);
     if hls {
-        let parts = download_hls(&url, &headers, &dir.join(format!("parts_{ep}")), ep, on_progress, plan.as_ref(), resume).await?;
+        let parts = download_hls(&url, &headers, &dir.join(format!("parts_{ep}")), video_id, ep, on_progress, plan.as_ref(), resume).await?;
         if parts_look_like_fmp4(&parts) {
             let joined = dir.join(format!("joined_{ep}.mp4"));
             concat_part_files(&parts, &joined)?;
@@ -1356,22 +1428,24 @@ async fn download_one_episode(
         write_decrypted_mp4(&dest, plan.as_ref(), true).await?;
         let _ = std::fs::remove_dir_all(dir.join(format!("parts_{ep}")));
     } else {
-        stream_to_file(&url, &headers, &dest, ep, on_progress, resume).await?;
+        stream_to_file(&url, &headers, &dest, video_id, ep, on_progress, resume).await?;
         write_decrypted_mp4(&dest, plan.as_ref(), false).await?;
     }
     let size = std::fs::metadata(&dest).map(|m| m.len()).map_err(|e| e.to_string())?;
-    let _ = on_progress.send(DownloadProgress { phase: "episode", ep: Some(ep), done: done + 1, total, percent: Some(100.0) });
-    let mut index = load_index(app)?;
-    let e = entry(&mut index, video_id, title);
-    let rec = e.episodes.entry(ep).or_insert_with(|| EpisodeDownload {
-        ep, path: String::new(), size: 0, downloaded: false, merged_into: None, downloaded_at: None,
-    });
-    rec.path = dest.to_string_lossy().to_string();
-    rec.size = size;
-    rec.downloaded_at = Some(now());
-    let rec = rec.clone();
-    save_index(app, &index)?;
-    Ok(rec)
+    let _ = on_progress.send(progress_episode("episode", Some(ep), done + 1, total, Some(100.0)));
+    with_index_lock(|| {
+        let mut index = load_index(app)?;
+        let e = entry(&mut index, video_id, title);
+        let rec = e.episodes.entry(ep).or_insert_with(|| EpisodeDownload {
+            ep, path: String::new(), size: 0, downloaded: false, merged_into: None, downloaded_at: None,
+        });
+        rec.path = dest.to_string_lossy().to_string();
+        rec.size = size;
+        rec.downloaded_at = Some(now());
+        let rec = rec.clone();
+        save_index(app, &index)?;
+        Ok(rec)
+    })
 }
 
 const DOWNLOAD_EPISODE_ATTEMPTS: u32 = 4;
@@ -1387,6 +1461,7 @@ async fn download_episode_with_retry(
         match download_one_episode(state, ffmpeg, dir, video_id, title, ep, quality_id, done, total, use_resume, app, on_progress).await {
             Ok(rec) => return Ok(rec),
             Err(err) => {
+                if is_paused_error(&err) { return Err(err); }
                 last_err = err;
                 clear_episode_partials(dir, ep);
                 if attempt + 1 < DOWNLOAD_EPISODE_ATTEMPTS {
@@ -1401,7 +1476,8 @@ async fn download_episode_with_retry(
 #[tauri::command]
 pub async fn download_episodes(
     state: State<'_, Api>, app: AppHandle, video_id: i64, title: String,
-    eps: Vec<u32>, quality_id: Option<String>, resume: Option<bool>, source_id: Option<String>, on_progress: Channel<DownloadProgress>,
+    eps: Vec<u32>, quality_id: Option<String>, resume: Option<bool>, source_id: Option<String>,
+    episode_concurrency: Option<u32>, on_progress: Channel<DownloadProgress>,
 ) -> Result<Vec<EpisodeDownload>, String> {
     let source_id = source_id.filter(|id| !id.is_empty());
     let check_source = || match &source_id {
@@ -1409,16 +1485,21 @@ pub async fn download_episodes(
         _ => Ok(()),
     };
     check_source()?;
+    pause_flag(video_id).store(false, Ordering::SeqCst);
+    let limit = episode_limit(video_id, episode_concurrency.unwrap_or(1));
+    limit.store(clamp_episode_concurrency(episode_concurrency.unwrap_or(1)), Ordering::SeqCst);
     let ffmpeg = locate_ffmpeg(&app).ok_or_else(|| i18n_err::key("error.downloadFfmpegMissing"))?;
     let dir = root(&app)?.join(video_id.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let total = eps.len() as u32;
+    let resume = resume.unwrap_or(false);
     let mut done = 0u32;
     let mut results = Vec::new();
-    let resume = resume.unwrap_or(false);
+    let mut pending = Vec::new();
+    let index = with_index_lock(|| load_index(&app))?;
     for ep in eps {
         if resume {
-            if let Some(rec) = load_index(&app)?.get(&video_id).and_then(|video| video.episodes.get(&ep)).cloned() {
+            if let Some(rec) = index.get(&video_id).and_then(|video| video.episodes.get(&ep)).cloned() {
                 if !rec.path.is_empty() && mp4_complete_plain(Path::new(&rec.path)) {
                     done += 1;
                     results.push(rec);
@@ -1426,26 +1507,107 @@ pub async fn download_episodes(
                 }
             }
         }
-        check_source()?;
-        let rec = download_episode_with_retry(
-            &state, &ffmpeg, &dir, video_id, &title, ep, quality_id.as_deref(), done, total, resume, &app, &on_progress,
-        ).await?;
-        if let Err(err) = check_source() {
-            // 下载途中切了视频源，这一集可能来自别的源。
-            clear_episode_partials(&dir, ep);
-            let mut index = load_index(&app)?;
-            if let Some(rec) = index.get_mut(&video_id).and_then(|video| video.episodes.get_mut(&ep)) {
-                rec.path.clear();
-                rec.size = 0;
-            }
-            save_index(&app, &index)?;
-            return Err(err);
-        }
-        done += 1;
-        results.push(rec);
+        pending.push(ep);
     }
-    let _ = on_progress.send(DownloadProgress { phase: "done", ep: None, done, total, percent: Some(100.0) });
+    let mut waiting: std::collections::VecDeque<u32> = pending.into();
+    let mut join = tokio::task::JoinSet::new();
+    let session = state.session.clone();
+    let quality = quality_id.clone();
+    let emit_waiting = |waiting: &std::collections::VecDeque<u32>, active: &[u32], finished: &[EpisodeDownload], done: u32| {
+        let mut episodes = Vec::new();
+        for rec in finished { episodes.push(DownloadEpisodeProgress { ep: rec.ep, status: "done", percent: Some(100.0) }); }
+        for ep in active { episodes.push(DownloadEpisodeProgress { ep: *ep, status: "downloading", percent: None }); }
+        for ep in waiting { episodes.push(DownloadEpisodeProgress { ep: *ep, status: "waiting", percent: None }); }
+        let _ = on_progress.send(DownloadProgress {
+            phase: "episode", ep: active.first().copied(), done, total, percent: None, episodes: Some(episodes),
+        });
+    };
+    let mut active_eps: Vec<u32> = Vec::new();
+    let mut paused = false;
+    loop {
+        if check_paused(video_id).is_err() { paused = true; }
+        if !paused {
+            check_source()?;
+            let cap = clamp_episode_concurrency(limit.load(Ordering::SeqCst)) as usize;
+            while join.len() < cap {
+                let Some(ep) = waiting.pop_front() else { break };
+                active_eps.push(ep);
+                let app = app.clone();
+                let api = Api::with_session(session.clone());
+                let ffmpeg = ffmpeg.clone();
+                let dir = dir.clone();
+                let title = title.clone();
+                let quality = quality.clone();
+                let on_progress = on_progress.clone();
+                let done_now = done;
+                join.spawn(async move {
+                    download_episode_with_retry(
+                        &api, &ffmpeg, &dir, video_id, &title, ep, quality.as_deref(), done_now, total, resume, &app, &on_progress,
+                    ).await.map(|rec| (ep, rec)).map_err(|err| (ep, err))
+                });
+            }
+        }
+        emit_waiting(&waiting, &active_eps, &results, done);
+        if join.is_empty() { break; }
+        match join.join_next().await {
+            Some(Ok(Ok((ep, rec)))) => {
+                active_eps.retain(|item| *item != ep);
+                if let Err(err) = check_source() {
+                    join.abort_all();
+                    clear_episode_partials(&dir, ep);
+                    with_index_lock(|| {
+                        let mut index = load_index(&app)?;
+                        if let Some(item) = index.get_mut(&video_id).and_then(|video| video.episodes.get_mut(&ep)) {
+                            item.path.clear();
+                            item.size = 0;
+                        }
+                        save_index(&app, &index)
+                    })?;
+                    return Err(err);
+                }
+                done += 1;
+                results.push(rec);
+            }
+            Some(Ok(Err((ep, err)))) => {
+                active_eps.retain(|item| *item != ep);
+                if is_paused_error(&err) {
+                    paused = true;
+                    if !waiting.contains(&ep) { waiting.push_front(ep); }
+                    continue;
+                }
+                join.abort_all();
+                return Err(err);
+            }
+            Some(Err(_)) => {
+                if paused || check_paused(video_id).is_err() {
+                    paused = true;
+                    continue;
+                }
+                join.abort_all();
+                return Err(paused_error());
+            }
+            None => break,
+        }
+    }
+    if paused || check_paused(video_id).is_err() {
+        return Err(paused_error());
+    }
+    results.sort_by_key(|rec| rec.ep);
+    let _ = on_progress.send(progress_episode("done", None, done, total, Some(100.0)));
     Ok(results)
+}
+
+#[tauri::command]
+pub fn download_pause(video_id: i64) -> Result<(), String> {
+    pause_flag(video_id).store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn download_set_episode_concurrency(video_id: i64, value: u32) -> Result<u32, String> {
+    let next = clamp_episode_concurrency(value);
+    episode_limit(video_id, next).store(next, Ordering::SeqCst);
+    Ok(next)
 }
 
 #[tauri::command]
@@ -1525,15 +1687,17 @@ fn do_merge(app: &AppHandle, video_id: i64, title: &str, inputs: Vec<PathBuf>, e
     }
     let size = std::fs::metadata(&output).map(|m| m.len()).map_err(|e| e.to_string())?;
     let merged = MergedFile { id: id.clone(), path: output.to_string_lossy().to_string(), eps: eps.clone(), size, created_at: now() };
-    let mut index = load_index(app)?;
-    let e = entry(&mut index, video_id, title);
-    prune_missing_merged(e);
-    for ep in &eps {
-        if let Some(rec) = e.episodes.get_mut(ep) { rec.merged_into = Some(id.clone()); }
-    }
-    e.merged.push(merged.clone());
-    save_index(app, &index)?;
-    Ok(merged)
+    with_index_lock(|| {
+        let mut index = load_index(app)?;
+        let e = entry(&mut index, video_id, title);
+        prune_missing_merged(e);
+        for ep in &eps {
+            if let Some(rec) = e.episodes.get_mut(ep) { rec.merged_into = Some(id.clone()); }
+        }
+        e.merged.push(merged.clone());
+        save_index(app, &index)?;
+        Ok(merged)
+    })
 }
 
 async fn clear_episode_paths(state: &Api, app: &AppHandle, video_id: i64, title: &str, eps: &[u32], paths: &mut [PathBuf]) -> Result<(), String> {
@@ -1556,7 +1720,7 @@ async fn clear_episode_paths(state: &Api, app: &AppHandle, video_id: i64, title:
 #[tauri::command]
 pub async fn download_merge(state: State<'_, Api>, app: AppHandle, video_id: i64, title: String, eps: Vec<u32>, verify: Option<bool>, on_progress: Channel<DownloadProgress>) -> Result<MergedFile, String> {
     if eps.is_empty() { return Err(i18n_err::key("error.downloadNoSelection")); }
-    let mut index = load_index(&app)?;
+    let mut index = with_index_lock(|| load_index(&app))?;
     let e = entry(&mut index, video_id, &title);
     prune_missing_merged(e);
     check_unmerged(e, &eps)?;
@@ -1569,7 +1733,7 @@ pub async fn download_merge(state: State<'_, Api>, app: AppHandle, video_id: i64
 #[tauri::command]
 pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i64, title: String, new_eps: Vec<u32>, verify: Option<bool>, on_progress: Channel<DownloadProgress>) -> Result<MergedFile, String> {
     if new_eps.is_empty() { return Err(i18n_err::key("error.downloadNoSelection")); }
-    let mut index = load_index(&app)?;
+    let mut index = with_index_lock(|| load_index(&app))?;
     let e = entry(&mut index, video_id, &title);
     prune_missing_merged(e);
     let Some(old) = e.merged.last().cloned() else {
@@ -1603,11 +1767,13 @@ pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i6
     let merged = do_merge(&app, video_id, &title, inputs, all_eps, verify.unwrap_or(false), &on_progress)?;
     // 成功后删除旧合并文件并清理索引中的旧记录
     let _ = std::fs::remove_file(&old.path);
-    let mut index = load_index(&app)?;
-    if let Some(e) = index.get_mut(&video_id) {
-        e.merged.retain(|m| m.id != old.id);
-    }
-    save_index(&app, &index)?;
+    with_index_lock(|| {
+        let mut index = load_index(&app)?;
+        if let Some(e) = index.get_mut(&video_id) {
+            e.merged.retain(|m| m.id != old.id);
+        }
+        save_index(&app, &index)
+    })?;
     Ok(merged)
 }
 
@@ -1615,7 +1781,11 @@ pub async fn download_append(state: State<'_, Api>, app: AppHandle, video_id: i6
 #[tauri::command]
 pub async fn download_clean_merged(app: AppHandle, video_id: i64) -> Result<(), String> {
     let ffmpeg = locate_ffmpeg(&app).ok_or_else(|| i18n_err::key("error.downloadFfmpegMissing"))?;
-    let mut index = load_index(&app)?;
+    with_index_lock(|| download_clean_merged_locked(&app, video_id, &ffmpeg))
+}
+
+fn download_clean_merged_locked(app: &AppHandle, video_id: i64, ffmpeg: &Path) -> Result<(), String> {
+    let mut index = load_index(app)?;
     let video = index.get_mut(&video_id).ok_or_else(|| i18n_err::key("error.downloadNoMergedFile"))?;
     prune_missing_merged(video);
     if video.merged.is_empty() { return Err(i18n_err::key("error.downloadNoMergedFile")); }
@@ -1627,7 +1797,7 @@ pub async fn download_clean_merged(app: AppHandle, video_id: i64) -> Result<(), 
             .collect();
         if owned.is_empty() { continue; }
         let output = Path::new(&merged.path);
-        if !mp4_complete_plain(output) || probe_duration(&ffmpeg, output).is_none() {
+        if !mp4_complete_plain(output) || probe_duration(ffmpeg, output).is_none() {
             return Err(i18n_err::key("error.downloadMergeVerifyFailed"));
         }
         let inputs: Vec<PathBuf> = owned.iter().map(|rec| PathBuf::from(&rec.path)).filter(|path| path.is_file()).collect();
@@ -1636,7 +1806,7 @@ pub async fn download_clean_merged(app: AppHandle, video_id: i64) -> Result<(), 
             return Err(decrypt_failed());
         }
         if inputs.len() == merged.eps.len() {
-            verify_merged_duration(&ffmpeg, &inputs, output)?;
+            verify_merged_duration(ffmpeg, &inputs, output)?;
         }
         targets.extend(owned.iter().map(|rec| (rec.ep, rec.path.clone())));
     }
@@ -1657,19 +1827,21 @@ pub async fn download_clean_merged(app: AppHandle, video_id: i64) -> Result<(), 
             rec.size = 0;
         }
     }
-    save_index(&app, &index)?;
+    save_index(app, &index)?;
     result
 }
 
 #[tauri::command]
 pub fn download_mark(app: AppHandle, video_id: i64, ep: u32, downloaded: bool) -> Result<(), String> {
-    let mut index = load_index(&app)?;
-    let e = entry(&mut index, video_id, "");
-    let rec = e.episodes.entry(ep).or_insert_with(|| EpisodeDownload {
-        ep, path: String::new(), size: 0, downloaded: false, merged_into: None, downloaded_at: None,
-    });
-    rec.downloaded = downloaded;
-    save_index(&app, &index)
+    with_index_lock(|| {
+        let mut index = load_index(&app)?;
+        let e = entry(&mut index, video_id, "");
+        let rec = e.episodes.entry(ep).or_insert_with(|| EpisodeDownload {
+            ep, path: String::new(), size: 0, downloaded: false, merged_into: None, downloaded_at: None,
+        });
+        rec.downloaded = downloaded;
+        save_index(&app, &index)
+    })
 }
 
 #[tauri::command]
@@ -1716,27 +1888,58 @@ pub fn download_pick_merge_dir() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn download_delete(app: AppHandle, video_id: i64, ep: Option<u32>) -> Result<(), String> {
-    let mut index = load_index(&app)?;
-    match ep {
-        Some(ep) => {
-            if let Some(e) = index.get_mut(&video_id) {
-                if let Some(rec) = e.episodes.remove(&ep) {
-                    let _ = std::fs::remove_file(&rec.path);
+pub fn download_delete(app: AppHandle, video_id: i64, ep: Option<u32>, scope: Option<String>) -> Result<(), String> {
+    with_index_lock(|| {
+        let mut index = load_index(&app)?;
+        match (ep, scope.as_deref()) {
+            (Some(ep), _) => {
+                if let Some(e) = index.get_mut(&video_id) {
+                    if let Some(rec) = e.episodes.remove(&ep) {
+                        let _ = std::fs::remove_file(&rec.path);
+                    }
                 }
             }
-        }
-        None => {
-            if let Some(e) = index.remove(&video_id) {
-                for merged in e.merged {
-                    let _ = std::fs::remove_file(&merged.path);
+            (None, Some("episodes")) => {
+                if let Some(e) = index.get_mut(&video_id) {
+                    for rec in e.episodes.values_mut() {
+                        if !rec.path.is_empty() {
+                            let _ = std::fs::remove_file(&rec.path);
+                            rec.path.clear();
+                            rec.size = 0;
+                        }
+                    }
+                    if e.merged.is_empty() {
+                        index.remove(&video_id);
+                        let _ = std::fs::remove_dir_all(root(&app)?.join(video_id.to_string()));
+                    }
                 }
             }
-            let _ = std::fs::remove_dir_all(root(&app)?.join(video_id.to_string()));
+            (None, Some("merged")) => {
+                if let Some(e) = index.get_mut(&video_id) {
+                    for merged in e.merged.drain(..) {
+                        let _ = std::fs::remove_file(&merged.path);
+                    }
+                    for rec in e.episodes.values_mut() {
+                        rec.merged_into = None;
+                    }
+                    let has_episode = e.episodes.values().any(|rec| !rec.path.is_empty());
+                    if !has_episode {
+                        index.remove(&video_id);
+                    }
+                }
+            }
+            _ => {
+                if let Some(e) = index.remove(&video_id) {
+                    for merged in e.merged {
+                        let _ = std::fs::remove_file(&merged.path);
+                    }
+                }
+                let _ = std::fs::remove_dir_all(root(&app)?.join(video_id.to_string()));
+            }
         }
-    }
-    let mut tasks = load_tasks(&app)?;
-    tasks.retain(|task| task.video_id != video_id || ep.is_some_and(|ep| !task.eps.contains(&ep)));
-    save_tasks(&app, &tasks)?;
-    save_index(&app, &index)
+        let mut tasks = load_tasks(&app)?;
+        tasks.retain(|task| task.video_id != video_id || ep.is_some_and(|ep| !task.eps.contains(&ep)));
+        save_tasks(&app, &tasks)?;
+        save_index(&app, &index)
+    })
 }

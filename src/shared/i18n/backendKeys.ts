@@ -487,6 +487,7 @@ export const BACKEND_I18N_KEYS = [
   N_("error.downloadAlreadyMerged"),
   N_("error.downloadEpNotDownloaded"),
   N_("error.downloadNoMergedFile"),
+  N_("error.downloadPaused"),
   N_("error.downloadMergeVerifyFailed"),
   N_("error.downloadCleanFailed"),
   N_("error.downloadSourceMismatch"),

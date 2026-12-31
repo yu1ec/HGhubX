@@ -1,0 +1,5 @@
+#!/bin/sh
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+PNPM="${HGhubX_PNPM:-/Users/ecareyu/.local/share/mise/installs/node/22.2.0/bin/pnpm}"
+export PATH="$ROOT/node_modules/.bin:$PATH"
+exec "$PNPM" "$@"

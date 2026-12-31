@@ -1,0 +1,26 @@
+# 本机编译环境（mise）。仅本机使用，不作为仓库契约。
+# 对齐 CONTRIBUTING / CI：Node 22、pnpm 12.30.1、Java Temurin 17。
+# pnpm 12.30.1 安装在当前 Node 22 下，与 package.json 的 packageManager 一致。
+# Rust 继续使用已安装的 rustup（含 Android targets）。
+
+[tools]
+node = "22"
+java = "temurin-17"
+
+[env]
+ANDROID_HOME = "{{ env.HOME }}/Library/Android/sdk"
+ANDROID_SDK_ROOT = "{{ env.HOME }}/Library/Android/sdk"
+NDK_HOME = "{{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358"
+ANDROID_NDK_HOME = "{{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358"
+ANDROID_NDK_ROOT = "{{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358"
+LIBCLANG_PATH = "{{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/lib"
+BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--sysroot={{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/sysroot --target=aarch64-linux-android24"
+BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi = "--sysroot={{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/sysroot --target=armv7a-linux-androideabi24"
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android = "--sysroot={{ env.HOME }}/Library/Android/sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/sysroot --target=x86_64-linux-android24"
+
+[env._]
+path = [
+  "{{ env.HOME }}/Library/Android/sdk/platform-tools",
+  "{{ env.HOME }}/Library/Android/sdk/cmdline-tools/latest/bin",
+  "{{ env.HOME }}/.cargo/bin",
+]

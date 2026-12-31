@@ -313,6 +313,9 @@ fn parse_native_route(route: &str) -> Option<(LeaseKind, &str)> {
     if kind == LeaseKind::Hls && crate::media_referer::is_inline_media_url(&target) {
         return Some((kind, query));
     }
+    if kind == LeaseKind::Direct && crate::download::is_local_download_url(&target) {
+        return Some((kind, query));
+    }
     let url = url::Url::parse(&target).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()

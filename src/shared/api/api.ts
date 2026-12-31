@@ -684,8 +684,11 @@ export const api = {
   cancelAndroidUpdate: () => invoke<void>("cancel_android_update"),
   downloadFfmpeg: () => invoke<string | null>("download_ffmpeg"),
   downloadList: () => invoke<VideoDownloads[]>("download_list"),
-  downloadEpisodes: (videoId: number, title: string, eps: number[], qualityId: string | null, resume: boolean, onProgress: Channel<DownloadProgress>, sourceId: string | null = null) =>
-    invoke<EpisodeDownload[]>("download_episodes", { videoId, title, eps, qualityId, resume, sourceId, onProgress }),
+  downloadEpisodes: (videoId: number, title: string, eps: number[], qualityId: string | null, resume: boolean, onProgress: Channel<DownloadProgress>, sourceId: string | null = null, episodeConcurrency = 1) =>
+    invoke<EpisodeDownload[]>("download_episodes", { videoId, title, eps, qualityId, resume, sourceId, episodeConcurrency, onProgress }),
+  downloadPause: (videoId: number) => invoke<void>("download_pause", { videoId }),
+  downloadSetEpisodeConcurrency: (videoId: number, value: number) =>
+    invoke<number>("download_set_episode_concurrency", { videoId, value }),
   downloadTasks: () => invoke<DownloadTaskRecord[]>("download_tasks"),
   downloadSaveTask: (task: DownloadTaskRecord) => invoke<void>("download_save_task", { task }),
   downloadRemoveTask: (id: string, dropPartials: boolean) => invoke<void>("download_remove_task", { id, dropPartials }),
@@ -696,8 +699,8 @@ export const api = {
   downloadCleanMerged: (videoId: number) => invoke<void>("download_clean_merged", { videoId }),
   downloadMark: (videoId: number, ep: number, downloaded: boolean) =>
     invoke<void>("download_mark", { videoId, ep, downloaded }),
-  downloadDelete: (videoId: number, ep: number | null) =>
-    invoke<void>("download_delete", { videoId, ep }),
+  downloadDelete: (videoId: number, ep: number | null, scope: "episodes" | "merged" | "all" | null = null) =>
+    invoke<void>("download_delete", { videoId, ep, scope }),
   downloadReveal: (path: string) => invoke<void>("download_reveal", { path }),
   downloadMergeDir: () => invoke<DownloadMergeDir>("download_merge_dir"),
   downloadSetMergeDir: (dir: string | null) => invoke<DownloadMergeDir>("download_set_merge_dir", { dir }),

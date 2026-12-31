@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
 import { publishLoadedDetail } from "../../shared/model/favoriteDetailCache";
+import { loadLocalDetail, type LocalPlayMode } from "../download/localPlayback";
 import { MAX_SECONDARY_CACHE, MAX_VIDEO_CACHE, setBoundedNumericRecord } from "./feedCache";
 
 const RECENT_DETAIL_TTL_MS = 60_000;
@@ -44,6 +45,7 @@ type Args = {
   blockReason: (tags: readonly string[] | undefined) => string | null;
   checked: Record<string, boolean>;
   tagErrors: Record<string, string>;
+  localPlay?: LocalPlayMode;
 };
 
 /**
@@ -54,7 +56,7 @@ type Args = {
  */
 export function useFeedDetails({
   videoIds, mode, kind, activeSourceRev = "", accountScope, accountGeneration = 0, lineEpoch, originEpoch = 0, filtering, revision,
-  blockReason, checked, tagErrors,
+  blockReason, checked, tagErrors, localPlay,
 }: Args) {
   const [details, setDetails] = useState<Record<number, Detail>>({});
   const detailsRef = useRef(details);
@@ -77,7 +79,7 @@ export function useFeedDetails({
 
   const requestDetail = useCallback((id: number, options?: { force?: boolean }) => {
     const gen = recentDetailGen;
-    const sharedKey = `${gen}:${activeSourceRev}:${accountScope}:${accountGeneration}:${lineEpoch}:${id}`;
+    const sharedKey = `${gen}:${activeSourceRev}:${accountScope}:${accountGeneration}:${lineEpoch}:${id}:${localPlay ?? ""}`;
     if (!options?.force) {
       const hit = recentDetails.get(sharedKey);
       if (hit && Date.now() - hit.loadedAt < RECENT_DETAIL_TTL_MS) {
@@ -89,10 +91,13 @@ export function useFeedDetails({
       const existing = sharedDetailRequests.get(sharedKey);
       if (existing) return existing;
     }
-    const request = api.video(id).then((value) => {
+    const request = (localPlay
+      ? loadLocalDetail(id, localPlay)
+      : api.video(id)
+    ).then((value) => {
       if (value) {
         if (gen === recentDetailGen) rememberRecentDetail(sharedKey, value);
-        publishLoadedDetail(accountScope, lineEpoch, value);
+        if (!localPlay) publishLoadedDetail(accountScope, lineEpoch, value);
       }
       return value;
     }).finally(() => {
@@ -100,7 +105,7 @@ export function useFeedDetails({
     });
     sharedDetailRequests.set(sharedKey, request);
     return request;
-  }, [activeSourceRev, accountScope, accountGeneration, lineEpoch]);
+  }, [activeSourceRev, accountScope, accountGeneration, lineEpoch, localPlay]);
 
   const effectiveVideoIds = useMemo(
     () => mode === "context" && filtering ? videoIds.filter(id => {

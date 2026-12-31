@@ -335,3 +335,5 @@
 2. 先验证旧代码可复现（新增常驻回归测试须先经维护者同意，见 `AGENTS.md` 不变量 11），并在本表新增一行。
 3. 来源列写真实 commit/PR 或代码路径；不确定的写“待核实”，不要猜编号。
 | 2026-12-30 | 合并截断与 Android 临时目录 | ffmpeg concat 读不到后续输入时仍返回成功，成片缺集；Android 上各集帧率有细微差异时统一封装无法创建临时目录 | concat demuxer 把后续输入错误当作结束；`std::env::temp_dir()` 在 Android 指向应用不可写的 `/data/local/tmp` | 删除单集前核对成片时长与输入总时长；合并临时文件放在应用下载目录 | [`src-tauri/src/download/mod.rs`](../src-tauri/src/download/mod.rs)；真机以应用身份复现；常驻回归待核实 |
+| 2026-12-31 | 下载库分栏与本地点播 | 下载库读取失败被显示成空库；本地点播若把本地路径交给前端会绕过媒体路由 | 把未知当成空；本地点播未限制在下载索引 | 下载库读取失败显示错误，不显示成空库；本地点播只经 `/seg` 打开索引登记的文件，不把本地路径暴露给前端 | [`src/features/download/DownloadsPage.tsx`](../src/features/download/DownloadsPage.tsx)、[`src-tauri/src/download/mod.rs`](../src-tauri/src/download/mod.rs)；常驻回归待核实 |
+| 2026-12-31 | 本地点播整文件进内存与原生拒址 | 点已合并成片后过一会闪退，且看起来没有在播本地文件 | `/seg` 把整份本地 MP4 读进内存；原生路由只接受 `http`/`https`，`hg-local://` 被拒绝后回退网页播放 | 本地点播只按最多 2 MiB 窗口读索引登记文件；原生 `/seg` 放行合法 `hg-local://`；合并成片按一部连续视频播放 | [`src-tauri/src/download/local_media.rs`](../src-tauri/src/download/local_media.rs)、[`src/features/download/localPlayback.ts`](../src/features/download/localPlayback.ts)；常驻回归待核实 |

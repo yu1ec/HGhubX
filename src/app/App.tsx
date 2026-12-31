@@ -1121,7 +1121,7 @@ function StackPageContent({ page, onBack, wide, top, bottomInset, overlayOpen, i
   if (page.kind === "feed") {
     return (
       <Feed videoIds={page.videoIds} startIndex={page.index} title={page.title} kind={page.feedKind || "video"}
-        startEp={page.startEp} startTime={page.startTime}
+        startEp={page.startEp} startTime={page.startTime} localPlay={page.localPlay}
         mode="context" active={top && !overlayOpen} bottomInset={bottomInset} onBack={onBack} />
     );
   }

@@ -11,6 +11,8 @@
 
 `api_play` 返回的播放 URL 可能含临时会话片段。将完整地址作为不透明值编码到本地媒体路由，勿删除片段、拼接凭据或在后续播放中复用旧地址。会话过期后应重新获取播放信息，不增加播放器恢复次数。
 
+下载库本地点播不走 `api_play`。Feed 收到 `localPlay` 后，由 [`localPlayback.ts`](../../src/features/download/localPlayback.ts) 合成详情和播放地址，把 `hg-local://download/ep/{videoId}/{ep}` 或 `hg-local://download/merged/{videoId}` 交给 `/seg?u=`，由 [`local_media.rs`](../../src-tauri/src/download/local_media.rs) 按窗口读取本地文件。合并成片按一部连续视频播放，不按原剧集切换，也不做下一集预取、弹幕匹配或播放地址过期刷新。原生播放器 `/seg` 放行合法 `hg-local://` 目标。
+
 ## 事实来源
 
 - Feed 调用方：[`src/features/feed/Feed.tsx`](../../src/features/feed/Feed.tsx) 中的

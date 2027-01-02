@@ -61,7 +61,9 @@ workflow。它不负责产品功能；签名与产物上传由受保护的 GitHu
   可用 `ANDROID_SERIAL` 指定设备。不重新编译；缺当前版本 debug APK 时失败并提示先跑 `make android-apk`。多份 APK 时按设备
   `ro.product.cpu.abi` 匹配文件名中的 ABI，无法唯一确定则失败并列出候选。环境下载可设
   `ANDROID_USE_PROXY`（默认 `auto`：直连失败再用 `ANDROID_PROXY`，默认 `http://127.0.0.1:7890`）或 `ANDROID_USE_PROXY=1`
-  全程走代理；SDK 路径可设 `ANDROID_SDK_ROOT`。实现见 [`scripts/setup-android-host.sh`](../../scripts/setup-android-host.sh)
+  全程走代理；SDK 路径可设 `ANDROID_SDK_ROOT`。`make android-apk` 默认调用 `PATH` 上的 `pnpm`。`android-build`
+  会把生成的 `BuildTask.kt` executable 改回 `pnpm`，并把名为 `pnpm-native` 的转发脚本加入构建 `PATH`，避免
+  Gradle `rustBuild*` 因找不到 `pnpm-native` 失败。实现见 [`scripts/setup-android-host.sh`](../../scripts/setup-android-host.sh)
   与 [`scripts/install-android-apk.sh`](../../scripts/install-android-apk.sh)。
 
 ## 主运行时路径

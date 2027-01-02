@@ -48,6 +48,7 @@ src-tauri/bin/
 # 本机开发辅助（硬编码 mise 路径，非仓库契约）
 scripts/pnpm-native
 scripts/pnpm-native.sh
+.android-bin/
 
 # artifacts
 artifacts

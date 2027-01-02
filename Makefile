@@ -8,13 +8,15 @@
 # Install:   make android-install  (one ready device: auto; multiple: prompt)
 # Host: macOS or Linux; set ANDROID_SDK_ROOT if SDK is not in the default path.
 # Variables: ANDROID_ABI (default aarch64), ANDROID_PROXY (default http://127.0.0.1:7890),
-#   ANDROID_USE_PROXY (auto|1|0), ANDROID_SDK_ROOT, ANDROID_SERIAL, PNPM (defaults to ./pnpm-native when present).
+#   ANDROID_USE_PROXY (auto|1|0), ANDROID_SDK_ROOT, ANDROID_SERIAL, PNPM (defaults to pnpm).
 # Output: artifacts/HGhubX_<version>_<abi>-debug.apk
+# Default PNPM is PATH `pnpm`. Corepack/pnpm 12 may set npm_execpath to a
+# binary named pnpm-native; android-build puts a PATH shim in .android-bin.
 
 ANDROID_ABI ?= aarch64
 ANDROID_PROXY ?= http://127.0.0.1:7890
 ANDROID_USE_PROXY ?= auto
-PNPM ?= $(if $(wildcard ./pnpm-native),./pnpm-native,pnpm)
+PNPM ?= pnpm
 
 -include .android-env.mk
 
@@ -74,10 +76,17 @@ android-build:
 	@if [ ! -f "$(CURDIR)/.android-env.mk" ]; then \
 		echo "Missing .android-env.mk — run: make android-env"; exit 1; \
 	fi
+	@mkdir -p "$(CURDIR)/.android-bin"
+	@printf '%s\n' '#!/bin/sh' 'exec pnpm "$$@"' > "$(CURDIR)/.android-bin/pnpm-native"
+	@chmod +x "$(CURDIR)/.android-bin/pnpm-native"
 	@if [ ! -d src-tauri/gen/android ]; then \
-		HGHUBX_SKIP_TYPECHECK=1 $(PNPM) tauri android init --ci; \
+		PATH="$(CURDIR)/.android-bin:$$PATH" HGHUBX_SKIP_TYPECHECK=1 $(PNPM) tauri android init --ci; \
 	fi
-	@HGHUBX_SKIP_TYPECHECK=1 $(PNPM) tauri android build --debug --apk --split-per-abi --target "$(ANDROID_ABI)"
+	@# Generated BuildTask.kt keeps the package manager detected at android init.
+	@# This tree still has executable "pnpm-native", which Gradle cannot start unless it is on PATH.
+	@find src-tauri/gen/android/buildSrc -name BuildTask.kt -exec \
+		perl -pi -e 's/val executable = """[^"]+"""/val executable = """pnpm"""/' {} +
+	@PATH="$(CURDIR)/.android-bin:$$PATH" HGHUBX_SKIP_TYPECHECK=1 $(PNPM) tauri android build --debug --apk --split-per-abi --target "$(ANDROID_ABI)"
 	@set -euo pipefail; \
 	VERSION="$$(node -p "require('./package.json').version")"; \
 	mkdir -p artifacts; \

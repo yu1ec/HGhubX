@@ -168,9 +168,6 @@ rust_target_for_abi() {
 }
 
 PNPM="${PNPM:-pnpm}"
-if [ -x "$ROOT/pnpm-native" ]; then
-  PNPM="$ROOT/pnpm-native"
-fi
 
 maj="$(java_major)"
 if [ "${maj:-0}" -lt 17 ]; then

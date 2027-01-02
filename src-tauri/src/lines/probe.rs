@@ -258,25 +258,28 @@ pub(crate) fn pick_from_hits(hits: &[Hit]) -> Value {
 }
 
 pub async fn auto_pick() -> Value {
+    let (start_epoch, start_sid) = (crate::source::runtime::active_source_epoch(), crate::source::active_source_id());
+    let switched = || crate::source::runtime::active_source_epoch() != start_epoch || crate::source::active_source_id() != start_sid;
     let origins = crate::source::active_origins();
-    if origins.is_empty() {
-        return json!({ "base": "", "tier": "none", "ms": 0, "reason": "no-source", "candidates": [] });
-    }
+    if origins.is_empty() { return json!({ "base": "", "tier": "none", "ms": 0, "reason": "no-source", "candidates": [] }); }
     let skip_mirrors = super::mirror::active_mirrors_unsupported();
     let wake_mirrors = Arc::new(tokio::sync::Notify::new());
     let mut mirrors_set = tokio::task::JoinSet::new();
     if !skip_mirrors {
-        let wake = Arc::clone(&wake_mirrors);
+        let (wake, sid) = (Arc::clone(&wake_mirrors), start_sid.clone());
         mirrors_set.spawn(async move {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_millis(450)) => {}
                 _ = wake.notified() => {}
             }
+            if crate::source::runtime::active_source_epoch() != start_epoch || crate::source::active_source_id() != sid {
+                return Err("SRC_CANCELLED".into());
+            }
             mirrors().await
         });
     }
     let mut hits = vec![probe_hit_with_timeout("main", &origins[0], MAIN_AUTO_PROBE_TIMEOUT).await];
-    if hits[0].ok {
+    if hits[0].ok || hits[0].error.as_deref() == Some("SRC_CANCELLED") || switched() {
         mirrors_set.abort_all();
         return pick_from_hits(&hits);
     }
@@ -289,36 +292,19 @@ pub async fn auto_pick() -> Value {
             _ => Err(crate::i18n_err::key("error.lineMirrorTaskAborted")),
         }
     };
-    let items = listing
-        .as_ref()
-        .ok()
-        .and_then(|res| res.get("items"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let candidates = auto_fallback_candidates(
-        &origins,
-        items,
-        &crate::net::base(),
-        is_trusted_mirror,
-    );
+    if switched() { return pick_from_hits(&hits); }
+    let items = listing.as_ref().ok().and_then(|res| res.get("items")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let candidates = auto_fallback_candidates(&origins, items, &crate::net::base(), is_trusted_mirror);
     if !candidates.is_empty() {
         let sem = Arc::new(tokio::sync::Semaphore::new(AUTO_MIRROR_CONCURRENCY));
         let cancel_guard = CancelGuard::new(Some(Arc::clone(&sem)));
         let mut set = tokio::task::JoinSet::new();
         for origin in candidates {
-            let permit_sem = Arc::clone(&sem);
-            let cancelled = cancel_guard.flag();
+            let (permit_sem, cancelled, sid) = (Arc::clone(&sem), cancel_guard.flag(), start_sid.clone());
             set.spawn(async move {
-                if cancelled.load(Ordering::Acquire) {
-                    return None;
-                }
-                let Ok(_permit) = permit_sem.acquire_owned().await else {
-                    return None;
-                };
-                if cancelled.load(Ordering::Acquire) {
-                    return None;
-                }
+                if cancelled.load(Ordering::Acquire) || crate::source::runtime::active_source_epoch() != start_epoch || crate::source::active_source_id() != sid { return None; }
+                let Ok(_permit) = permit_sem.acquire_owned().await else { return None; };
+                if cancelled.load(Ordering::Acquire) || crate::source::runtime::active_source_epoch() != start_epoch || crate::source::active_source_id() != sid { return None; }
                 Some(probe_hit("mirror", &origin).await)
             });
         }

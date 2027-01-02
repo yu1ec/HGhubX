@@ -1688,7 +1688,13 @@ pub(crate) fn clear_for_source(app: Option<&tauri::AppHandle>, source_id: &str) 
 }
 
 pub(crate) fn clear_all(app: Option<&tauri::AppHandle>) {
-    ANY_SESSION_TOUCHED.store(false, Ordering::Release);
+    let has_in_flight = SOURCE_SESSIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter_map(Weak::upgrade)
+        .any(|s| s.in_flight.load(Ordering::Acquire) > 0);
+    ANY_SESSION_TOUCHED.store(has_in_flight, Ordering::Release);
     invalidate_all_session_states();
     #[cfg(any(all(desktop, not(target_env = "ohos")), target_os = "android"))]
     let handle = app.cloned().or_else(app_handle);
@@ -1956,6 +1962,7 @@ async fn driver_navigate(
     cancel_flag: &AtomicBool,
     cancel_notify: &tokio::sync::Notify,
 ) -> Result<DriverNavResult, String> {
+    ANY_SESSION_TOUCHED.store(true, Ordering::Release);
     #[cfg(all(desktop, not(target_env = "ohos")))]
     {
         run_cancellable(

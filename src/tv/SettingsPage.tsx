@@ -300,7 +300,9 @@ export default memo(function SettingsPage({
   useEffect(() => {
     let current = true;
     let generation = 0;
-    const refresh = () => {
+    let pendingProxyReset = true;
+    const refresh = (resetProxyDraft = false) => {
+      if (resetProxyDraft) pendingProxyReset = true;
       const token = ++generation;
       setAuto(autoLineEnabled());
       void Promise.all([
@@ -312,13 +314,16 @@ export default memo(function SettingsPage({
           if (current && token === generation) {
             setLines(l);
             setProxy(p);
-            const parsed = parseProxyDraft(p.url || "");
-            setProxyModeDraft(p.mode);
-            setProxyUrlDraft(parsed.address);
-            setProxyUserDraft(parsed.username);
-            setProxyPassDraft(parsed.password);
-            setProxyProbe(null);
-            setProxyError("");
+            if (pendingProxyReset) {
+              pendingProxyReset = false;
+              const parsed = parseProxyDraft(p.url || "");
+              setProxyModeDraft(p.mode);
+              setProxyUrlDraft(parsed.address);
+              setProxyUserDraft(parsed.username);
+              setProxyPassDraft(parsed.password);
+              setProxyProbe(null);
+              setProxyError("");
+            }
             if (s) setSources(s);
           }
         })
@@ -326,12 +331,16 @@ export default memo(function SettingsPage({
           if (current && token === generation) showError(formatSettingsError(e));
         });
     };
-    refresh();
-    const events = ["hg:line-changed", "hg:proxy-changed", "hg:auto-line-changed", "hg:source-changed"];
-    events.forEach((name) => window.addEventListener(name, refresh));
+    refresh(true);
+    const onProxyChanged = () => refresh(true);
+    const onOtherChanged = () => refresh(false);
+    window.addEventListener("hg:proxy-changed", onProxyChanged);
+    const otherEvents = ["hg:line-changed", "hg:auto-line-changed", "hg:source-changed"];
+    otherEvents.forEach((name) => window.addEventListener(name, onOtherChanged));
     return () => {
       current = false;
-      events.forEach((name) => window.removeEventListener(name, refresh));
+      window.removeEventListener("hg:proxy-changed", onProxyChanged);
+      otherEvents.forEach((name) => window.removeEventListener(name, onOtherChanged));
     };
   }, [allowLines, showError]);
 

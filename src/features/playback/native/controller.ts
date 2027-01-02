@@ -9,6 +9,7 @@ import {
   getNativeCapabilities,
   setDecoderMode as persistDecoderMode,
   setIosNativeUnderlayActive,
+  setNativeUnderlayActive,
   subscribeNativeEngine,
   type DecoderMode,
 } from "./engine";
@@ -34,7 +35,7 @@ export function startNative(
   let wanted = initial.wanted, sentPlay = false, stopped = false, failed = false;
   let poll = 0, seekTarget = initial.startAt > 0 ? initial.startAt : null;
   let seeking = false, reportedSize = "", reachedEnd = false, introDone = false;
-  let waitingSince = 0, buffering = true;
+  let waitingSince = 0, notReadySince = 0, buffering = true;
   const event = (type: string) => video.dispatchEvent(new Event(type));
   const abort = () => {
     if (stopped || failed) return;
@@ -44,7 +45,7 @@ export function startNative(
     });
   };
   const player = connect(initial.route, activeDecoderMode, abort);
-  const visible = () => !document.hidden || isNativePipActive() || !!read().backgroundPlay;
+  const visible = () => !document.hidden || isNativePipActive() || (!!read().backgroundPlay && !(isIos && muted));
   const applyPlay = () => {
     if (stopped || failed) return;
     // Both backends prepare paused. Queue the resume seek before the first
@@ -89,10 +90,11 @@ export function startNative(
     void player.send("rate", rate);
     event("ratechange");
   };
-  const mute = (value: boolean) => { muted = value; setVolume(volume); };
+  const mute = (value: boolean) => { muted = value; setVolume(volume); applyPlay(); };
   const applyDecoderMode = async (next: DecoderMode) => {
     if (stopped || failed || next === activeDecoderMode) return;
     activeDecoderMode = next;
+    notReadySince = 0;
     await player.setDecoderMode(next);
   };
   const properties: PropertyDescriptorMap = {
@@ -123,12 +125,12 @@ export function startNative(
   };
   const unbind = registerVideoPlayWanted(video, () => wanted);
   const usesUnderlay = isAndroid || isIos || isHarmony;
+  if (usesUnderlay) setNativeUnderlayActive(true);
   if (isIos) setIosNativeUnderlayActive(true);
   const unbindIosPip = isIos && getNativeCapabilities().backend === "avplayer"
     ? registerIosNativePipController((wantStart) => {
         if (stopped || failed) return false;
-        void player.send("pip", wantStart ? 1 : 0);
-        return true;
+        return player.pip(wantStart);
       })
     : () => {};
   const stopRendering = usesUnderlay ? exposeTexture(player, host)
@@ -138,7 +140,6 @@ export function startNative(
     const next = decoderMode();
     if (next !== activeDecoderMode) void applyDecoderMode(next);
   });
-  const began = performance.now();
   const end = () => {
     if (reachedEnd) return;
     reachedEnd = true;
@@ -159,8 +160,17 @@ export function startNative(
       else end();
       return;
     }
-    if (next.error || (!next.ready && performance.now() - began > 18000 && visible())) { abort(); return; }
-    if (!next.ready) return;
+    if (next.error) { abort(); return; }
+    if (!next.ready) {
+      if (visible()) {
+        notReadySince ||= performance.now();
+        if (performance.now() - notReadySince > 18000) { abort(); return; }
+      } else {
+        notReadySince = 0;
+      }
+      return;
+    }
+    notReadySince = 0;
     const first = !clock.ready;
     clock.ready = true;
     if (first) { p.onClearError?.(); event("loadeddata"); }
@@ -206,6 +216,15 @@ export function startNative(
         void player.send("pause");
         end();
       }
+    } else if (next.paused && !clock.paused && sentPlay && !seeking && seekTarget === null) {
+      // OS/native backend paused playback externally (headphone unplug, audio-focus loss, lifecycle).
+      clock.paused = true;
+      sentPlay = false;
+      if (visible()) wanted = false;
+      buffering = false;
+      waitingSince = 0;
+      event("pause");
+      p.onPause?.();
     }
   };
   const tick = async () => {
@@ -238,6 +257,7 @@ export function startNative(
       window.removeEventListener(SLEEP_TIMER_FIRED_EVENT, sleep);
       document.removeEventListener("visibilitychange", applyPlay);
       stopRendering(); unbind(); unbindIosPip(); unpip(); unsubEngine();
+      if (usesUnderlay) setNativeUnderlayActive(false);
       if (isIos) setIosNativeUnderlayActive(false);
       clearDesktopVideoDimensions(owner);
       void player.close();

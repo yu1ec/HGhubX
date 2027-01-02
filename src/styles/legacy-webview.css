@@ -9,7 +9,8 @@ body { margin:0; }
   .hg-launch-wordmark { font-size:32px; }
   .hg-launch-footnote { bottom:36px; }
   .hg-agreement-header h1 { font-size:24px; }
-  .ios-mobile-nav .hg-glass { width:100%; max-width:440px; }
+  .ios-mobile-dock-track { width:100%; max-width:380px; }
+  html:not([data-ios-duo-bar-edge="right"]):not([data-ios-duo-bar-edge="left"]) .ios-mobile-nav:not([data-split-search="true"]) .hg-glass { width:100%; max-width:368px; }
   .ios-row-card { width:var(--poster-row-w-legacy,150px); }
   .video-details-sheet { height:72vh; max-height:680px; }
   .playback-settings-sheet { max-height:80vh; }

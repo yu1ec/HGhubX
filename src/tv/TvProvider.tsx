@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, APP_VERSION, type InstalledSourceSummary, type SourceStateSnapshot, type TvSyncEnvelope } from "../shared/api/api";
 import { formatUserError } from "../shared/api/errorFormat";
 import { N_, tr, trDynamic } from "../shared/i18n";
-import { exportSourceOrganizationMap } from "../shared/lan/merge";
+import { exportSourceOrganizationMap, type LanSyncRole } from "../shared/lan/merge";
 import {
   LAN_EVENTS,
   type LanDanmakuServer,
@@ -38,7 +38,7 @@ import {
   type LibraryChange,
 } from "./library";
 import { contentKey, type TvContent, type TvLibraryEntry, type TvProgress } from "./model";
-import { usePlaybackPreferences } from "./preferences";
+import { getPlaybackPreferencesUpdatedAt, usePlaybackPreferences } from "./preferences";
 import { runSilentSourceUpdate } from "../shared/model/sourceAutoUpdate";
 import { installAndroidBrowserFetchBridge } from "../shared/lib/sourceBrowserFetch";
 import { setCatalogSource } from "./search/catalog";
@@ -120,7 +120,7 @@ export type TvActionsState = {
   buildLanSyncSnapshot: () => Promise<LanSyncPayload>;
   applyIncomingLanSync: (
     payload: LanSyncPayload,
-    meta?: { fromDeviceId?: string; fromName?: string },
+    meta?: { fromDeviceId?: string; fromName?: string; role?: LanSyncRole },
   ) => Promise<string>;
   notifySyncNotice: (msg: string) => void;
   retry: () => void;
@@ -522,12 +522,14 @@ export function TvProvider({ children }: { children: ReactNode }) {
     let networkProxy: LanSyncPayload["networkProxy"];
     try {
       const px = await api.proxyState();
+      const updatedAt = typeof px.updated_at === "number" && px.updated_at > 0 ? px.updated_at : undefined;
       if (px.mode === "custom" && px.url?.trim()) {
-        networkProxy = { mode: "custom", url: px.url.trim() };
+        networkProxy = { mode: "custom", url: px.url.trim(), ...(updatedAt ? { updatedAt } : {}) };
       } else if (px.mode === "system" || px.mode === "off") {
-        networkProxy = { mode: px.mode };
+        networkProxy = { mode: px.mode, ...(updatedAt ? { updatedAt } : {}) };
       }
     } catch { /* optional */ }
+    const playbackUpdatedAt = getPlaybackPreferencesUpdatedAt();
     return {
       libraries,
       contentPrefs: {
@@ -536,6 +538,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       },
       ...(Object.keys(sourceOrg).length > 0 ? { sourceOrg } : {}),
       playbackPrefs: {
+        ...(playbackUpdatedAt > 0 ? { updatedAt: playbackUpdatedAt } : {}),
         preferHevc: playbackRef.current.quality === "hevc",
         autoLine: autoLineEnabled(),
         ...(lineBySource ? { lineBySource } : {}),
@@ -552,7 +555,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
 
   const applyIncomingLanSync = useCallback(async (
     payload: LanSyncPayload,
-    meta?: { fromDeviceId?: string; fromName?: string },
+    meta?: { fromDeviceId?: string; fromName?: string; role?: LanSyncRole },
   ): Promise<string> => {
     const snap = sourceStateRef.current;
     const installedSourceIds =
@@ -560,12 +563,13 @@ export function TvProvider({ children }: { children: ReactNode }) {
     const result = await applyTvLanSyncPayload(payload, {
       installedSourceIds,
       activeSourceId: activeSourceRef.current?.id ?? null,
+      role: meta?.role,
     });
     if (!alive.current) return result.summary;
     await reload();
     if (!alive.current) return result.summary;
     clearError();
-    if (payload.playbackPrefs) {
+    if (result.lineApplied) {
       window.dispatchEvent(new Event("hg:line-changed"));
     }
     const msg = meta?.fromName ? `${trDynamic(meta.fromName)} · ${result.summary}` : result.summary;
@@ -711,6 +715,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       void applyIncomingLanSync(ev.payload, {
         fromDeviceId: ev.fromDeviceId,
         fromName: ev.fromName,
+        role: "responder",
       }).catch((e) => {
         if (!disposed) reportError(e, false);
       });

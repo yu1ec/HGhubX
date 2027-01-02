@@ -405,6 +405,7 @@ pub fn proxy_state() -> Value {
     json!({
         "mode": config.mode.as_str(), "url": config.url, "effective": effective,
         "system_proxy": system_proxy_enabled(), "env_proxy": env_proxy_set(),
+        "updated_at": crate::proxy::updated_at(),
     })
 }
 

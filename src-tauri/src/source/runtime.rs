@@ -83,7 +83,7 @@ static BYTECODE_CACHE: Lazy<Mutex<crate::cache::LruCache<Arc<Vec<u8>>>>> = Lazy:
 static BYTECODE_COMPILE_LOCKS: Lazy<Mutex<HashMap<String, ArcWeak<Mutex<()>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-pub(super) fn active_source_epoch() -> u64 {
+pub(crate) fn active_source_epoch() -> u64 {
     ACTIVE_SOURCE_EPOCH.load(Ordering::Acquire)
 }
 

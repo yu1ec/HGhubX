@@ -237,11 +237,7 @@ fn rewrite_tag_uris(
         };
         let val_end = val_start + rel_end;
         let is_uri_attr = key.eq_ignore_ascii_case("URI")
-            || key
-                .as_bytes()
-                .len()
-                > 4
-                && key[key.len() - 4..].eq_ignore_ascii_case("-URI");
+            || (key.len() > 4 && key.as_bytes()[key.len() - 4..].eq_ignore_ascii_case(b"-URI"));
         if is_uri_attr {
             let val = &line[val_start..val_end];
             out.push_str(&line[cursor..val_start]);

@@ -11,10 +11,12 @@ import { preloadBootIpcs } from "./shared/api/bootPreload";
 import { initLocale, useLocale } from "./shared/i18n";
 import { initBoldText } from "./shared/lib/boldText";
 import { initSystemTheme } from "./shared/lib/systemTheme";
+import { initWindowsVisibility } from "./shared/lib/windowsVisibility";
 import ErrorBoundary from "./shared/ui/ErrorBoundary";
 
 void initLocale();
 initSystemTheme();
+initWindowsVisibility();
 initBoldText();
 
 const loadAcceptedApp = () => import("./app/AcceptedApp");

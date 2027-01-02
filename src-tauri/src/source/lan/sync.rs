@@ -260,6 +260,8 @@ pub struct LanSourceOrgEntry {
 #[serde(rename_all = "camelCase", default)]
 pub struct LanPlaybackPrefsPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prefer_hevc: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_line: Option<bool>,
@@ -334,6 +336,8 @@ pub struct LanDanmakuConfigPayload {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LanNetworkProxyPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -890,6 +894,7 @@ pub(crate) fn sanitize_lan_sync_payload(
             valid
         });
         LanPlaybackPrefsPayload {
+            updated_at: p.updated_at,
             prefer_hevc: p.prefer_hevc,
             auto_line: p.auto_line,
             line_by_source,
@@ -956,11 +961,13 @@ pub(crate) fn sanitize_lan_sync_payload(
                 }
                 let normalized = crate::proxy::normalize_proxy(raw_url).ok()?;
                 Some(LanNetworkProxyPayload {
+                    updated_at: proxy.updated_at,
                     mode: mode.as_str().into(),
                     url: Some(normalized),
                 })
             }
             crate::proxy::Mode::System | crate::proxy::Mode::Off => Some(LanNetworkProxyPayload {
+                updated_at: proxy.updated_at,
                 mode: mode.as_str().into(),
                 url: None,
             }),

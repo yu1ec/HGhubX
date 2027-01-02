@@ -2,3 +2,7 @@
 html.hg-native-underlay, html.hg-native-underlay .hg-native-underlay {
   background: transparent !important;
 }
+html.hg-native-underlay :fullscreen::backdrop,
+html.hg-native-underlay .hg-native-underlay::backdrop {
+  background: transparent !important;
+}

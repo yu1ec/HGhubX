@@ -3,7 +3,7 @@ import { platform } from "../../shared/api/api";
 import "../../styles/launch.css";
 import { hasAcceptedAgreement } from "../../shared/storage/usageAgreement";
 import { holdBackForStartup, subscribeNativeBack, type RegisterStartupBack } from "../../shared/lib/back";
-import { resolveThemeColorMeta, syncNativeSystemBarTheme } from "../../shared/lib/systemTheme";
+import { resolveThemeColorMeta, syncNativeAppTheme, syncNativeSystemBarTheme } from "../../shared/lib/systemTheme";
 import { tr } from "../../shared/i18n";
 import { useAltMarkWindow } from "../../shared/ui/brandMark";
 
@@ -44,7 +44,9 @@ function releaseLaunchSurface() {
     meta.content = isTv ? "#0b0d10" : resolveThemeColorMeta(isLight ? "light" : "dark");
   }
   if (!isTv) {
-    syncNativeSystemBarTheme(isLight ? "light" : "dark");
+    const resolved = isLight ? "light" : "dark";
+    syncNativeSystemBarTheme(resolved);
+    syncNativeAppTheme(resolved);
   }
 }
 

@@ -272,7 +272,7 @@ export default function SettingsSourcesPanel({
   }, [lines?.custom, lines?.base]);
 
   useRemoteScope({
-    id: "settings-source-alias",
+    id: "tv-edit-source-alias",
     priority: 120,
     onKey: (key) => {
       if (!active || !editingAliasSource || busy || !isDigitKey(key)) return false;

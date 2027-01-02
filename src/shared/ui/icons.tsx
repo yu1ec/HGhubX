@@ -167,3 +167,13 @@ export const IBold = S(
     <path d="M7 12h7.2a3.5 3.5 0 0 1 0 7H7z" />
   </>,
 );
+export const IGripVertical = S(
+  <>
+    <circle cx="9" cy="6.5" r="1.35" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="6.5" r="1.35" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="12" r="1.35" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="12" r="1.35" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="17.5" r="1.35" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="17.5" r="1.35" fill="currentColor" stroke="none" />
+  </>,
+);

@@ -93,7 +93,7 @@ function pumpQueue() {
       })
       .finally(() => {
         activeRequests = Math.max(0, activeRequests - 1);
-        queuedIds.delete(id);
+        if (epoch === cacheEpoch) queuedIds.delete(id);
         pumpQueue();
       });
   }

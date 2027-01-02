@@ -54,6 +54,7 @@ let caps: NativeCapabilities = EMPTY_CAPS;
 let probed = false;
 let pendingProbe: Promise<NativeCapabilities> | null = null;
 let iosNativeUnderlayCount = 0;
+let nativeUnderlayCount = 0;
 const listeners = new Set<() => void>();
 let snapshotCache: NativeEngineSnapshot | null = null;
 
@@ -64,6 +65,14 @@ export function isIosNativeUnderlayActive(): boolean {
 export function setIosNativeUnderlayActive(active: boolean): void {
   if (!isIos) return;
   iosNativeUnderlayCount = Math.max(0, iosNativeUnderlayCount + (active ? 1 : -1));
+}
+
+export function isNativeUnderlayActive(): boolean {
+  return nativeUnderlayCount > 0;
+}
+
+export function setNativeUnderlayActive(active: boolean): void {
+  nativeUnderlayCount = Math.max(0, nativeUnderlayCount + (active ? 1 : -1));
 }
 
 function notify() {
@@ -274,10 +283,8 @@ export function shouldStartNative(
 ): boolean {
   if (pref === "web") return false;
   if (capabilities.backend === "avplayer" && isAvPlayerUnsupportedSource(src)) return false;
-  if (pref === "native") {
-    return capabilities.available ? capabilities.protocols.includes(protocol) : true;
-  }
   if (!capabilities.available || !capabilities.protocols.includes(protocol)) return false;
+  if (pref === "native") return true;
   // On Android/iOS/HarmonyOS, native underlay renders beneath the WebView so DOM pixel-readback effects
   // (PictureEnhancement / AmbientGlow) require WebView unless the user forces native.
   if ((isAndroid || isIos || isHarmony) && hasWebOnlyEffects) return false;

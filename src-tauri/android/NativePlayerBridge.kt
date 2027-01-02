@@ -170,9 +170,11 @@ object NativePlayerBridge {
         }
         "fit" -> current.fit(x.toInt())
         "play" -> {
-          if (!allowed() || current.failed) return null
-          if (player.playbackState == Player.STATE_ENDED && !current.isLive()) player.seekTo(0L)
-          player.play()
+          if (current.failed) return null
+          if (allowed()) {
+            if (player.playbackState == Player.STATE_ENDED && !current.isLive()) player.seekTo(0L)
+            player.play()
+          }
         }
         "pause" -> player.pause()
         "seek" -> if (!current.isLive()) player.seekTo((x * 1000).roundToLong())

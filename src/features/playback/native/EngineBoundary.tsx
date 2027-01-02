@@ -45,11 +45,10 @@ export function withNativeEngine(WebSurface: ForwardRefExoticComponent<VideoSurf
       props.src,
     );
     const canAttemptNative = !!resolved && !avUnsupported && engineSnap.preference !== "web" &&
-      (engineSnap.capabilities.available ? engineSnap.capabilities.protocols.includes(protocol) : engineSnap.preference === "native");
+      engineSnap.capabilities.available && engineSnap.capabilities.protocols.includes(protocol);
     const [attempt, setAttempt] = useState<{ scope: Scope; state: Transition } | null>(null);
     const current = attempt?.scope === scope ? attempt.state : null;
     const resume = useRef<{ scope: Scope; time: number; wanted: boolean } | null>(null);
-    const saved = resume.current?.scope === scope ? resume.current : null;
     const handle = useRef<VideoHandle | null>(null);
     const bind = useCallback((api: VideoHandle | null) => {
       handle.current = api;
@@ -59,6 +58,19 @@ export function withNativeEngine(WebSurface: ForwardRefExoticComponent<VideoSurf
     const latest = useRef(props);
     latest.current = props;
     const useNative = canAttemptNative && (current?.native ?? preferNative);
+    const wasNativeRef = useRef(useNative);
+    if (useNative && !wasNativeRef.current && handle.current && !current) {
+      const video = handle.current.el();
+      resume.current = {
+        scope,
+        time: video && Number.isFinite(video.currentTime) && video.currentTime > 0
+          ? video.currentTime
+          : props.initialStartTime ?? 0,
+        wanted: handle.current.isPlayWanted(),
+      };
+    }
+    wasNativeRef.current = useNative;
+    const saved = resume.current?.scope === scope ? resume.current : null;
     const recover = eligible && !useNative && canAttemptNative && !current?.returned;
     const requested = useRef<Scope | null>(null);
     useLayoutEffect(() => {
@@ -66,6 +78,9 @@ export function withNativeEngine(WebSurface: ForwardRefExoticComponent<VideoSurf
       if (resume.current?.scope !== scope) resume.current = null;
       if (attempt && attempt.scope !== scope) setAttempt(null);
     }, [scope]);
+    useLayoutEffect(() => {
+      if (useNative && !eligible) bind(null);
+    }, [useNative, eligible, bind]);
     const switchToNative = useCallback(() => {
       const player = handle.current;
       const video = player?.el();
@@ -96,7 +111,10 @@ export function withNativeEngine(WebSurface: ForwardRefExoticComponent<VideoSurf
       if ((code === 3 || code === 4) && switchToNative()) return;
       latest.current.onError?.(message, code);
     }, [switchToNative]);
-    if (useNative && eligible) {
+    if (useNative) {
+      if (!eligible) {
+        return <div data-hg-video-surface="1" className="relative isolate h-full w-full bg-black" />;
+      }
       return <NativeSurface ref={bind} {...props} route={route}
         remember={(time, wanted) => { resume.current = { scope, time, wanted }; }}
         startAt={saved?.time ?? current?.time ?? props.initialStartTime ?? 0}

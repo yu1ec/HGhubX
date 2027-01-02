@@ -21,6 +21,7 @@ export function ErrorRecoveryActions({
   onRetry,
   onSiteAccessResolved,
   siteAccessOnly = false,
+  hideNetworkActions = false,
   recoveryKey,
   className = "",
 }: {
@@ -32,6 +33,7 @@ export function ErrorRecoveryActions({
   onRetry?: () => void;
   onSiteAccessResolved?: () => void;
   siteAccessOnly?: boolean;
+  hideNetworkActions?: boolean;
   recoveryKey?: string | number;
   className?: string;
 }) {
@@ -111,17 +113,19 @@ export function ErrorRecoveryActions({
 
   const actions: RecoveryAction[] = [
     siteAccessRecommended ? siteAccessAction : null,
-    !siteAccessOnly && canSwitchLines
+    !siteAccessOnly && !hideNetworkActions && canSwitchLines
       ? { key: "switch-line", label: tr("common.switchLine"), onClick: openLinePicker }
       : null,
     !siteAccessOnly && canSwitchSources
       ? { key: "switch-source", label: tr("common.switchSource"), onClick: openSourceSwitcher }
       : null,
     !siteAccessRecommended ? siteAccessAction : null,
-    !siteAccessOnly
+    !siteAccessOnly && !hideNetworkActions
       ? { key: "proxy-settings", label: tr("app.proxySettings"), onClick: openProxySettings }
       : null,
   ].filter((item): item is RecoveryAction => item !== null);
+
+  if (actions.length === 0) return null;
 
   // In a 3-item 2-column overlay grid, span exactly one edge button (first when
   // site verification is primary, otherwise last) so no row has an orphan half slot.

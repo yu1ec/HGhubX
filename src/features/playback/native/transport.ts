@@ -64,6 +64,20 @@ export function connect(route: string, initialMode: DecoderMode, failed: () => v
       queue = result.then(() => {}, () => {});
       return result.catch(() => null);
     },
+    pip(wantStart: boolean): Promise<boolean> {
+      const result = queue.then(async () => {
+        if (disposed || !opened) return false;
+        const data = await invoke<{ ok?: boolean }>("native_player_command", {
+          session,
+          action: "pip",
+          value: wantStart ? 1 : 0,
+        });
+        if (disposed) return false;
+        return data?.ok !== false;
+      });
+      queue = result.then(() => {}, () => {});
+      return result.catch(() => false);
+    },
     frame: (width: number, height: number) =>
       invoke<ArrayBuffer>("native_player_frame", { session, width, height }),
     close() {
@@ -264,15 +278,36 @@ export function renderFrames(player: Transport, canvas: HTMLCanvasElement, clock
 // render beneath the WebView. Clear only the active player's ancestors.
 export function exposeTexture(player: Transport, host: HTMLDivElement) {
   if (!isAndroid && !isIos && !isHarmony) return () => {};
-  const parents: HTMLElement[] = [];
-  for (let p: HTMLElement | null = host; p; p = p.parentElement) {
-    parents.push(p);
-    p.classList.add("hg-native-underlay");
-  }
+  let parents: HTMLElement[] = [];
+  let lastDirectParent: HTMLElement | null = null;
+  let lastGrandParent: HTMLElement | null = null;
+  const syncAncestors = () => {
+    const directParent = host.parentElement;
+    const grandParent = directParent?.parentElement ?? null;
+    if (parents.length > 0 && directParent === lastDirectParent && grandParent === lastGrandParent) {
+      return;
+    }
+    lastDirectParent = directParent;
+    lastGrandParent = grandParent;
+    const nextParents: HTMLElement[] = [];
+    for (let p: HTMLElement | null = host; p; p = p.parentElement) {
+      nextParents.push(p);
+    }
+    const nextSet = new Set(nextParents);
+    for (const oldParent of parents) {
+      if (!nextSet.has(oldParent)) oldParent.classList.remove("hg-native-underlay");
+    }
+    for (const nextParent of nextParents) {
+      nextParent.classList.add("hg-native-underlay");
+    }
+    parents = nextParents;
+  };
+  syncAncestors();
   let prev = "", prevRot = -1, raf = 0, dirty = false;
   const unit = (n: number) => Math.min(1, Math.max(0, n));
   const position = () => {
     raf = requestAnimationFrame(position);
+    syncAncestors();
     if (dirty || !innerWidth || !innerHeight) return;
     if (isIos || isHarmony) {
       const rot = host.closest(".fs-landscape") ? 90 : 0;
@@ -292,5 +327,6 @@ export function exposeTexture(player: Transport, host: HTMLDivElement) {
   return () => {
     cancelAnimationFrame(raf);
     parents.forEach(p => p.classList.remove("hg-native-underlay"));
+    parents = [];
   };
 }

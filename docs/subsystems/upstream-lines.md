@@ -69,13 +69,13 @@
    启动、上线、页面重新可见、`api_*` 连续两次网络失败或手动开启都会触发体检；其中页面重新可见触发的体检经
    300ms 尾随防抖（切隐藏立即取消）与 5 秒最小冷却，避免系统高频 `visibilitychange` 抖动反复探线；切源触发的 `hg:source-changed` 选线经 250ms 尾随合并（若前一次旧源选线仍在收尾则等其落定后再探当前源），避免快速连切产生多轮重叠探线并与新源首屏抢占并发。`line_health`
    只探当前线路；连续两次失败才 `line_auto`，每 15 秒最多主动选一次，定时体检按 60/120/300 秒退避。
-6. `auto_pick()` 先以 3 秒超时探测主线路 `origins[0]`（优先调用激活源 `probeLine`，未实现时回退
-   `home({ page: 1, size: 1 })`）；并发投机的 `mirrors()` 任务仅在未命中 `UNSUPPORTED_MIRRORS` 时启动并延迟 450ms（主线路提前失败时经 `Notify` 立即唤醒），主线路在 450ms 内健康返回时直接中止并跳过无效的发布页请求与 QuickJS 调用。主线路失败时通过 `auto_fallback_candidates()` 合并当前源声明的备用固定线路 `origins[1..]`（跳过已失败主线路去重，即使 `discoverMirrors` 未实现或失败仍探测）与 `discoverMirrors` 返回且加入 `TRUSTED_MIRRORS` 的候选：优先置顶当前已选线路（固定备用线或可信镜像），其余在去重后交替入队并上限 10 个，避免大量旧固定线路饿死动态发布页镜像；随后经 `Semaphore(5)`、`JoinSet` 与 RAII `CancelGuard`（共享 `Arc<AtomicBool>` + `Semaphore::close()`）并发探测（6 秒超时）；首个健康候选出现后等待 300ms 宽限期即触发 `cancel_guard.cancel()` 并 `set.abort_all()`，立即终止尚未获取信号量的排队探测任务。手动批量测速 `probe()` 同样采用 `Semaphore(6)` 滑动窗口、`JoinSet` 与 `CancelGuard` 按原输入顺序收集最多 `MIRROR_MAX` 项结果，消除固定 6 条一批的慢节点拖尾。
+6. `auto_pick()` 启动时锁定 `(active_source_epoch, active_source_id)`，先以 3 秒超时探测主线路 `origins[0]`（优先调用激活源 `probeLine`，未实现时回退
+   `home({ page: 1, size: 1 })`）；并发投机的 `mirrors()` 任务仅在未命中 `UNSUPPORTED_MIRRORS` 时启动并延迟 450ms（主线路提前失败时经 `Notify` 立即唤醒；`mirrors()` 同样锁定调用前 `(source_id, key, epoch)` 并在写入 `TRUSTED_MIRRORS`/`UNSUPPORTED_MIRRORS` 前复核未切源），主线路健康、返回 `SRC_CANCELLED` 或检测到切源时立即中止 `mirrors_set` 与后续备选探测，绝不把旧源取消当作主线故障而在新源上继续探测。主线路确实失败时通过 `auto_fallback_candidates()` 合并当前源声明的备用固定线路 `origins[1..]`（跳过已失败主线路去重，即使 `discoverMirrors` 未实现或失败仍探测）与 `discoverMirrors` 返回且加入 `TRUSTED_MIRRORS` 的候选：优先置顶当前已选线路（固定备用线或可信镜像），其余在去重后交替入队并上限 10 个，避免大量旧固定线路饿死动态发布页镜像；随后经 `Semaphore(5)`、`JoinSet` 与 RAII `CancelGuard`（共享 `Arc<AtomicBool>` + `Semaphore::close()`）并发探测（6 秒超时）；首个健康候选出现后等待 300ms 宽限期即触发 `cancel_guard.cancel()` 并 `set.abort_all()`，立即终止尚未获取信号量的排队探测任务。手动批量测速 `probe()` 同样采用 `Semaphore(6)` 滑动窗口、`JoinSet` 与 `CancelGuard` 按原输入顺序收集最多 `MIRROR_MAX` 项结果，消除固定 6 条一批的慢节点拖尾。
    判据是 `healthy_video_data()`：返回 `{ ok: true }`，或解包后的 `items`（每项含正整数 `id` 与非空 `title`）
    及 `pagination`（`page > 0`、`size > 0`、`pages`、`total`）都有效；HTTP 200 空壳或 HTML 落地页都不算健康。
 7. `pick_from_hits()` 选择 `ok=true` 且耗时最短的候选；没有候选时返回
    `reason="all-down"`、`base=""`（无有效源时返回 `reason="no-source"`）。前端收到 `all-down`
-   只提示一次并保持当前线路。`line_auto` 与 `line_try_main` 在获取 `LINE_WRITE_LOCK` 真正落盘前同时复核 `LINE_SELECTION` 代次与 `crate::source::active_source_id() == source_id`，用户手动操作或切源均会让旧探测作废。
+   只提示一次并保持当前线路。`line_set`、`line_custom_set`、`line_auto` 与 `line_try_main` 均锁定调用时 `(source_id, active_source_epoch)` 并经 `set_base_for_source`/`set_custom_base_for_source` 在持 `BASE.write()` 期间复核当前源与代次未变，仅对锁定的 `source_id` 落盘与 `rebase_or_clear`/`clear_source`，杜绝跨源写回；同时 `autoLine.ts` 的 `tryMain()` 与 `pickLine()` 统一登记 `pendingPick`，避免切源时漏选。
 8. 当前是备选镜像时，健康检查会调用 `line_try_main()`：仅探测 `active_default_origin()`，通了就切回，
    代价是一个请求；仅对当前激活源 `source_id` 执行 `rebase_or_clear()`，两端可信时保留该源会话，旧 origin 不可信（如自定义线路）则仅清空该源槽位，绝不影响其他源。切回后
    `hg:line-changed` 让列表和详情按新 `lineEpoch` 重新读取。`line_auto` 落盘切换时同样仅对当前激活源执行

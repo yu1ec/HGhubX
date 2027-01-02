@@ -846,7 +846,7 @@ jobs:
       notify_tag: ${{ steps.announcement.outputs.tag }}
     name: Publish GitHub Release
     needs: [preflight, windows, android, macos, linux, ios, harmonyos, sign-desktop-update]
-    # iOS 与 HarmonyOS 未签包失败时不阻断其余正式平台，成功时随同一 Release 一并发布
+    # iOS 与 HarmonyOS 未签包失败、被运行器调度取消或跳过时不阻断其余正式平台，成功时随同一 Release 一并发布
     if: >-
       always() &&
       !cancelled() &&
@@ -857,8 +857,8 @@ jobs:
       needs.android.result == 'success' &&
       needs.macos.result == 'success' &&
       needs.linux.result == 'success' &&
-      (needs.ios.result == 'success' || needs.ios.result == 'failure') &&
-      (needs.harmonyos.result == 'success' || needs.harmonyos.result == 'failure')
+      contains(fromJSON('["success","failure","cancelled","skipped"]'), needs.ios.result) &&
+      contains(fromJSON('["success","failure","cancelled","skipped"]'), needs.harmonyos.result)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

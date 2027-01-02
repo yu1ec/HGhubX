@@ -83,18 +83,48 @@ impl Config {
     }
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1)
+}
+
+fn decode_updated_at(text: &str, mode: Mode) -> u64 {
+    let parsed = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| v.get("updatedAt").and_then(Value::as_u64))
+        .unwrap_or(0);
+    if parsed > 0 {
+        parsed
+    } else if mode != Mode::System {
+        1
+    } else {
+        0
+    }
+}
+
 #[derive(Default)]
 struct State {
     config: Config,
+    updated_at: u64,
     path: Option<PathBuf>,
 }
 
 impl State {
     fn bind(&mut self, dir: &Path) {
         let path = dir.join("proxy.json");
-        self.config = std::fs::read_to_string(&path)
-            .map(|text| Config::decode(&text))
-            .unwrap_or_default();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let config = Config::decode(&text);
+                self.updated_at = decode_updated_at(&text, config.mode);
+                self.config = config;
+            }
+            Err(_) => {
+                self.config = Config::default();
+                self.updated_at = 0;
+            }
+        }
         self.path = Some(path);
     }
 
@@ -106,11 +136,13 @@ impl State {
             self.config.url.clone()
         };
         let path = self.path.as_ref().ok_or("error.proxySettingsUninitialized")?;
+        let updated_at = now_ms().max(self.updated_at.saturating_add(1));
         write_atomic(
             path,
-            &json!({"mode": mode.as_str(), "url": url}).to_string(),
+            &json!({"mode": mode.as_str(), "url": url, "updatedAt": updated_at}).to_string(),
         )?;
         self.config = Config { mode, url };
+        self.updated_at = updated_at;
         Ok(())
     }
 }
@@ -122,6 +154,10 @@ pub(crate) fn snapshot() -> Config {
         .read()
         .map(|state| state.config.clone())
         .unwrap_or_default()
+}
+
+pub(crate) fn updated_at() -> u64 {
+    STATE.read().map(|state| state.updated_at).unwrap_or(0)
 }
 
 pub fn mode() -> Mode {

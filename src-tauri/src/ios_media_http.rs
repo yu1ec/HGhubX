@@ -350,8 +350,14 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
                         handled_stream = true;
                     }
                     crate::media_range::StreamDecision::Buffered(response) => {
-                        let write_res = tokio::time::timeout(
-                            REQUEST_TIMEOUT,
+                        let write_res = tokio::time::timeout(REQUEST_TIMEOUT, async {
+                            let response = maybe_rewrite_leased_playlist(
+                                response,
+                                request.path,
+                                native_session.as_deref(),
+                                &endpoint.origin,
+                            )
+                            .await;
                             write_response(
                                 &mut stream,
                                 &mut head_buf,
@@ -359,8 +365,9 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
                                 request.origin,
                                 response,
                                 keep_alive,
-                            ),
-                        )
+                            )
+                            .await
+                        })
                         .await;
                         match write_res {
                             Ok(Ok(())) => {}
@@ -379,30 +386,14 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
                 stream_keep
             } else {
                 let write_res = tokio::time::timeout(REQUEST_TIMEOUT, async {
-                    let mut response = handler.response(&request, &endpoint.origin).await;
-                    if let Some(ref session_id) = native_session {
-                        if request.path == "/hls" && response.status() == StatusCode::OK {
-                            let body_bytes = response.into_body().into_cow_async().await;
-                            let rewritten = std::str::from_utf8(&body_bytes)
-                                .ok()
-                                .and_then(|text| {
-                                    crate::native_player::rewrite_leased_playlist(
-                                        session_id,
-                                        &endpoint.origin,
-                                        text,
-                                    )
-                                });
-                            response = match rewritten {
-                                Some(text) => Response::builder()
-                                    .status(StatusCode::OK)
-                                    .header("Content-Type", "application/vnd.apple.mpegurl")
-                                    .header("Cache-Control", "no-store")
-                                    .body(MediaBody::Owned(text.into_bytes()))
-                                    .expect("leased playlist response"),
-                                None => error_response(502),
-                            };
-                        }
-                    }
+                    let response = handler.response(&request, &endpoint.origin).await;
+                    let response = maybe_rewrite_leased_playlist(
+                        response,
+                        request.path,
+                        native_session.as_deref(),
+                        &endpoint.origin,
+                    )
+                    .await;
                     write_response(&mut stream, &mut head_buf, request.head, request.origin, response, keep_alive).await
                 })
                 .await;
@@ -428,6 +419,43 @@ async fn serve(mut stream: TcpStream, endpoint: &Endpoint, handler: &Handler) ->
         }
     }
     stream.shutdown().await
+}
+
+async fn maybe_rewrite_leased_playlist(
+    response: Response<MediaBody>,
+    path: &str,
+    native_session: Option<&str>,
+    origin: &str,
+) -> Response<MediaBody> {
+    let Some(session_id) = native_session else {
+        return response;
+    };
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    let is_playlist = path == "/hls"
+        || (path == "/seg"
+            && response
+                .headers()
+                .get("Content-Type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.to_ascii_lowercase().contains("mpegurl")));
+    if !is_playlist {
+        return response;
+    }
+    let body_bytes = response.into_body().into_cow_async().await;
+    let rewritten = std::str::from_utf8(&body_bytes)
+        .ok()
+        .and_then(|text| crate::native_player::rewrite_leased_playlist(session_id, origin, text));
+    match rewritten {
+        Some(text) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "application/vnd.apple.mpegurl")
+            .header("Cache-Control", "no-store")
+            .body(MediaBody::Owned(text.into_bytes()))
+            .expect("leased playlist response"),
+        None => error_response(502),
+    }
 }
 
 async fn serve_native_flv(

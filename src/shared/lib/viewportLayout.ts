@@ -663,6 +663,7 @@ function ensureGlobalListeners() {
   const onViewportChange = () => recomputeAndNotify(true);
   const onNativeMetrics = () => recomputeAndNotify(false);
   const onFocusIn = () => {
+    if (!isEditableFocused()) return;
     if (imeReleaseTimer) {
       window.clearTimeout(imeReleaseTimer);
       imeReleaseTimer = 0;

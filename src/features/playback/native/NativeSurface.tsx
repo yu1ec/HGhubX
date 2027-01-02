@@ -54,7 +54,7 @@ export default forwardRef<VideoHandle, NativeProps>(function NativeSurface(props
   const filter = enhanceFilter(props.pictureEnhancement);
   return (
     <div ref={host} data-hg-video-surface="1" className="relative isolate h-full w-full" onClick={props.onClick}>
-      <video hidden aria-hidden="true" ref={media} preload="none" />
+      <video hidden aria-hidden="true" data-hg-native-proxy="1" ref={media} preload="none" />
       {!usesUnderlay && <canvas ref={canvas} className={`relative z-[1] w-full h-full bg-black ${props.className ?? ""}`}
         style={{ objectFit: props.fit ?? "contain", ...(filter ? { filter } : undefined) }} />}
       {props.danmaku && <DanmakuCanvas videoRef={media} active {...props.danmaku} />}

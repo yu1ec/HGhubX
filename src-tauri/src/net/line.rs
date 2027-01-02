@@ -113,10 +113,16 @@ pub fn bind_base(dir: &std::path::Path) {
 }
 
 /// 切换线路并落盘，返回规整后的地址。
-pub fn set_base(url: &str) -> Result<String, String> { apply_base(url, false) }
+pub fn set_base(url: &str) -> Result<String, String> { apply_base(url, false, None) }
 
-/// An explicit custom selection, separate from published/automatic candidates.
-pub fn set_custom_base(url: &str) -> Result<String, String> { apply_base(url, true) }
+/// 绑定预期视频源与代次的切线写入：在持 `BASE.write()` 期间复核活动源未切换，防止跨源覆写。
+pub fn set_base_for_source(url: &str, expected_source_id: &str, expected_epoch: u64) -> Result<String, String> {
+    apply_base(url, false, Some((expected_source_id, expected_epoch)))
+}
+
+pub fn set_custom_base_for_source(url: &str, expected_source_id: &str, expected_epoch: u64) -> Result<String, String> {
+    apply_base(url, true, Some((expected_source_id, expected_epoch)))
+}
 
 fn save_line_doc(current: &mut LineConfig, next: LineConfig, path: Option<&std::path::Path>, cached: Option<&Value>) -> Result<Option<Value>, String> {
     let written = if let Some(path) = path {
@@ -153,15 +159,23 @@ pub(super) fn save_line(current: &mut LineConfig, next: LineConfig, path: Option
     save_line_doc(current, next, path, None).map(|_| ())
 }
 
-fn apply_base(url: &str, custom: bool) -> Result<String, String> {
+fn apply_base(url: &str, custom: bool, expected: Option<(&str, u64)>) -> Result<String, String> {
     let next = normalize_base(url).ok_or_else(|| "error.lineUrlInvalid".to_string())?;
+    let mut current = BASE.write().map_err(|_| "error.lineSettingsLockFailed")?;
+    if let Some((expected_sid, expected_epoch)) = expected {
+        if crate::source::runtime::active_source_epoch() != expected_epoch
+            || crate::source::active_source_id() != expected_sid
+        {
+            return Err("error.accountOrLineChanged".into());
+        }
+    }
     if !custom && !crate::lines::is_fixed(&next) && !crate::lines::is_trusted_mirror(&next) {
         return Err("error.lineNotInTrustedList".into());
     }
-    let mut current = BASE.write().map_err(|_| "error.lineSettingsLockFailed")?;
     let previous = current.base.clone();
+    let sid = expected.map(|(s, _)| s.to_owned()).filter(|s| !s.is_empty()).or_else(crate::source::active_source_id_opt);
     let mut file = BASE_FILE.write().map_err(|_| "error.lineConfigLockFailed")?;
-    let doc = save_line_doc(&mut current, LineConfig { base: next.clone(), custom: custom && next != DEFAULT_BASE, source_id: crate::source::active_source_id_opt() }, file.path.as_deref(), file.doc.as_ref())?;
+    let doc = save_line_doc(&mut current, LineConfig { base: next.clone(), custom: custom && next != DEFAULT_BASE, source_id: sid }, file.path.as_deref(), file.doc.as_ref())?;
     if doc.is_some() { file.doc = doc; }
     drop(file);
     drop(current);

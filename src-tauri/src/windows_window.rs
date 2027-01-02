@@ -15,15 +15,21 @@
 
 use std::{
     cell::Cell,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc,
+    },
 };
 
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Controller, ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        GetWindowRgnBox, RedrawWindow, ScreenToClient, SetWindowRgn, RDW_ALLCHILDREN,
-        RDW_INVALIDATE, RDW_UPDATENOW, RGN_ERROR,
+        CreateSolidBrush, DeleteObject, FillRect, GetWindowRgnBox, RedrawWindow, ScreenToClient,
+        SetWindowRgn, HDC, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RGN_ERROR,
     },
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -31,15 +37,18 @@ use windows::Win32::{
             GetClientRect, GetParent, GetWindowRect, IsIconic, IsZoomed, KillTimer, SetTimer,
             SetWindowPos, NCCALCSIZE_PARAMS, SC_MAXIMIZE, SC_RESTORE, SIZE_MAXIMIZED,
             SIZE_MINIMIZED, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_DPICHANGED, WM_EXITSIZEMOVE,
-            WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
-            WM_WINDOWPOSCHANGED,
+            SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WA_INACTIVE, WINDOWPOS, WM_ACTIVATE,
+            WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_MOVE, WM_MOVING, WM_NCCALCSIZE,
+            WM_NCDESTROY, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGED,
         },
     },
 };
+use windows_core::Interface;
 
 /// 专用子类 ID（避开 `wry` 的 `8080/8081` 与 `tauri-runtime-wry` 的 `WM_USER + 1`）。
 const MAIN_BOUNDS_SUBCLASS_ID: usize = 0x4847_5742;
+/// `WRY_WEBVIEW` 子容器背景擦除子类 ID（补齐 `wry` 空 `hbrBackground`，防浅色重绘露黑）。
+const WV_BG_SUBCLASS_ID: usize = 0x4847_5745;
 /// 仅在最大化/还原/拖拽松手/DPI 变更后触发的短时两拍收敛定时器（闲置零轮询）。
 const SETTLE_TIMER_ID: usize = 0x4847_5743;
 const SETTLE_FIRST_MS: u32 = 60;
@@ -48,13 +57,81 @@ const SETTLE_SECOND_MS: u32 = 180;
 const MAXIMIZED_RGN_CLIP_THRESHOLD_PX: i32 = 24;
 
 static SUBCLASS_INSTALLED: AtomicBool = AtomicBool::new(false);
+/// 当前主窗口背景 `COLORREF`（BGR 字节序），初始对齐 `tauri.conf.json` 的 `#071218`。
+static MAIN_BG_COLORREF: AtomicU32 = AtomicU32::new(rgb_colorref(7, 18, 24));
+
+#[inline]
+const fn rgb_colorref(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+/// 同步更新 Windows `WRY_WEBVIEW` 子容器 `WM_ERASEBKGND` 使用的主题背景色；颜色发生变化时返回 `true`。
+pub(crate) fn set_main_background_color(r: u8, g: u8, b: u8) -> bool {
+    let next = rgb_colorref(r, g, b);
+    MAIN_BG_COLORREF.swap(next, Ordering::AcqRel) != next
+}
 
 struct MainWindowSyncState {
     wv_hwnd: HWND,
     controller: ICoreWebView2Controller,
     was_maximized: Cell<bool>,
+    was_minimized: Cell<bool>,
+    low_memory: Cell<bool>,
     settle_stage: Cell<u8>,
     syncing: Cell<bool>,
+}
+
+unsafe fn set_memory_usage_target(controller: &ICoreWebView2Controller, low: bool) -> bool {
+    let Ok(core) = controller.CoreWebView2() else {
+        return false;
+    };
+    let Ok(core19) = core.cast::<ICoreWebView2_19>() else {
+        return false;
+    };
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    core19.SetMemoryUsageTargetLevel(level).is_ok()
+}
+
+unsafe fn restore_normal_memory_target(state: &MainWindowSyncState) {
+    if state.low_memory.get() && set_memory_usage_target(&state.controller, false) {
+        state.low_memory.set(false);
+    }
+}
+
+unsafe extern "system" fn webview_container_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uidsubclass: usize,
+    _dwrefdata: usize,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => {
+            let mut rc = RECT::default();
+            if wparam.0 != 0 && GetClientRect(hwnd, &mut rc).is_ok() {
+                let color = COLORREF(MAIN_BG_COLORREF.load(Ordering::Acquire));
+                let brush = CreateSolidBrush(color);
+                let _ = FillRect(HDC(wparam.0 as *mut _), &rc, brush);
+                let _ = DeleteObject(brush.into());
+                return LRESULT(1);
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(
+                hwnd,
+                Some(webview_container_subclass_proc),
+                WV_BG_SUBCLASS_ID,
+            );
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
 }
 
 /// 将 `tao` 在无边框 `WM_NCCALCSIZE` 中算出的客户区夹回本次建议窗口矩形 `proposed` 内。
@@ -177,7 +254,6 @@ unsafe fn sync_webview_to_parent(
     wv_hwnd: HWND,
     controller: &ICoreWebView2Controller,
     force: bool,
-    repaint: bool,
 ) {
     // 必须先同步放大 `WRY_WEBVIEW` 容器 `HWND`，再调用 `ICoreWebView2Controller::SetBounds`，
     // 防止 WebView2 合成表面在旧分屏尺寸下被 `WS_CLIPCHILDREN` 截断。
@@ -203,9 +279,7 @@ unsafe fn sync_webview_to_parent(
         }
     }
 
-    // Foreground transitions can lose the surface even when both rectangles match.
-    // Reassert controller bounds without forcing a child HWND move or clearing its region.
-    if ctrl_needs_bounds || repaint {
+    if ctrl_needs_bounds {
         let _ = controller.SetBounds(RECT {
             left: 0,
             top: 0,
@@ -234,7 +308,7 @@ unsafe fn sync_with_guard(hwnd: HWND, state: &MainWindowSyncState, force: bool) 
     if state.syncing.replace(true) {
         return;
     }
-    sync_webview_to_parent(hwnd, state.wv_hwnd, &state.controller, force, false);
+    sync_webview_to_parent(hwnd, state.wv_hwnd, &state.controller, force);
     state.syncing.set(false);
 }
 
@@ -289,22 +363,33 @@ unsafe extern "system" fn main_window_subclass_proc(
         }
 
         WM_SIZE => {
-            if wparam.0 != SIZE_MINIMIZED as usize {
+            if wparam.0 == SIZE_MINIMIZED as usize {
                 let state = &*(dwrefdata as *const MainWindowSyncState);
-                // 先于 `tao` 同步 `WRY_WEBVIEW` 容器，避免 `DefSubclassProc` 内 `wry::set_bounds_inner`
-                // 在容器仍停留在旧分屏尺寸时提前调用 `controller.SetBounds()`。
-                resize_container_with_guard(hwnd, state);
-            }
-            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
-            if wparam.0 != SIZE_MINIMIZED as usize {
-                let state = &*(dwrefdata as *const MainWindowSyncState);
-                let is_max = wparam.0 == SIZE_MAXIMIZED as usize;
-                let was_max = state.was_maximized.replace(is_max);
-                let state_transition = is_max || (was_max && wparam.0 == SIZE_RESTORED as usize);
-                sync_with_guard(hwnd, state, state_transition);
-                if is_max || wparam.0 == SIZE_RESTORED as usize {
-                    arm_settle_timer(hwnd, state);
+                state.was_minimized.set(true);
+                if state.settle_stage.replace(0) != 0 {
+                    let _ = KillTimer(Some(hwnd), SETTLE_TIMER_ID);
                 }
+                if !state.low_memory.get() && set_memory_usage_target(&state.controller, true) {
+                    state.low_memory.set(true);
+                }
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            }
+            let state = &*(dwrefdata as *const MainWindowSyncState);
+            restore_normal_memory_target(state);
+            // 先于 `tao` 同步 `WRY_WEBVIEW` 容器，避免 `DefSubclassProc` 内 `wry::set_bounds_inner`
+            // 在容器仍停留在旧分屏尺寸时提前调用 `controller.SetBounds()`。
+            resize_container_with_guard(hwnd, state);
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let from_minimized = state.was_minimized.replace(false);
+            let is_max = wparam.0 == SIZE_MAXIMIZED as usize;
+            let was_max = state.was_maximized.replace(is_max);
+            // 从最小化还原时客户区尺寸通常未变，跳过强制 SetWindowPos/SetBounds/RedrawWindow 避免闪屏；
+            // 真正的普通↔最大化切换仍保持强制同步，防止分屏残留裁剪区截断画面（#678）。
+            let state_transition = !from_minimized
+                && (is_max || (was_max && wparam.0 == SIZE_RESTORED as usize));
+            sync_with_guard(hwnd, state, state_transition);
+            if is_max || wparam.0 == SIZE_RESTORED as usize {
+                arm_settle_timer(hwnd, state);
             }
             res
         }
@@ -343,14 +428,27 @@ unsafe extern "system" fn main_window_subclass_proc(
         }
 
         WM_SYSCOMMAND => {
-            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             let cmd = (wparam.0 & 0xFFF0) as u32;
+            let from_minimized = cmd == SC_RESTORE && IsIconic(hwnd).as_bool();
+            if from_minimized {
+                let state = &*(dwrefdata as *const MainWindowSyncState);
+                restore_normal_memory_target(state);
+            }
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             if cmd == SC_MAXIMIZE || cmd == SC_RESTORE {
                 let state = &*(dwrefdata as *const MainWindowSyncState);
-                sync_with_guard(hwnd, state, true);
+                sync_with_guard(hwnd, state, !from_minimized);
                 arm_settle_timer(hwnd, state);
             }
             res
+        }
+
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) != WA_INACTIVE as usize && !IsIconic(hwnd).as_bool() {
+                let state = &*(dwrefdata as *const MainWindowSyncState);
+                restore_normal_memory_target(state);
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
         }
 
         WM_MOVE | WM_MOVING => {
@@ -377,7 +475,9 @@ unsafe extern "system" fn main_window_subclass_proc(
     }
 }
 
-/// 为 Windows `"main"` WebView2 安装父窗口子类，保障分屏拖入与最大化后边界即时同步。
+/// 为 Windows `"main"` WebView2 安装父窗口与子容器子类，关闭 `tauri-runtime-wry`
+/// 对 `"main"` 的 `auto_resize`（避免最小化 `Resized(0,0)` 把 WebView2 压扁为 `0×0`），
+/// 保障分屏拖入与最大化后边界即时同步并在最小化驻留期间回收 WebView2 内存。
 pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
     if SUBCLASS_INSTALLED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -385,8 +485,10 @@ pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
     {
         return;
     }
+    let installed = Arc::new(AtomicBool::new(false));
+    let installed_in_cb = installed.clone();
     if webview
-        .with_webview(|platform| unsafe {
+        .with_webview(move |platform| unsafe {
             let controller = platform.controller();
             let mut wv_hwnd = HWND::default();
             if controller.ParentWindow(&mut wv_hwnd).is_err() || wv_hwnd.is_invalid() {
@@ -405,6 +507,8 @@ pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
                 wv_hwnd,
                 controller: controller.clone(),
                 was_maximized: Cell::new(IsZoomed(parent_hwnd).as_bool()),
+                was_minimized: Cell::new(IsIconic(parent_hwnd).as_bool()),
+                low_memory: Cell::new(false),
                 settle_stage: Cell::new(0),
                 syncing: Cell::new(false),
             }));
@@ -420,25 +524,25 @@ pub(crate) fn install_main_webview_bounds_sync(webview: &tauri::Webview) {
                 SUBCLASS_INSTALLED.store(false, Ordering::Release);
                 return;
             }
-            sync_webview_to_parent(parent_hwnd, wv_hwnd, &controller, false, false);
+            let _ = SetWindowSubclass(
+                wv_hwnd,
+                Some(webview_container_subclass_proc),
+                WV_BG_SUBCLASS_ID,
+                0,
+            );
+            installed_in_cb.store(true, Ordering::Release);
+            sync_webview_to_parent(parent_hwnd, wv_hwnd, &controller, false);
         })
         .is_err()
     {
         SUBCLASS_INSTALLED.store(false, Ordering::Release);
-    }
-}
-
-/// 在从最小化恢复可见时立刻按父窗口客户区复核 WebView2 边界。
-pub(crate) unsafe fn sync_controller_to_parent(controller: &ICoreWebView2Controller) {
-    let mut wv_hwnd = HWND::default();
-    if controller.ParentWindow(&mut wv_hwnd).is_err() || wv_hwnd.is_invalid() {
         return;
     }
-    let Ok(parent_hwnd) = GetParent(wv_hwnd) else {
-        return;
-    };
-    if parent_hwnd.is_invalid() {
-        return;
+    // 必须在 `with_webview` 返回、释放 `tauri-runtime-wry` 传参期持有的 `window_id` 临时
+    // `MutexGuard` 后再调用 `set_auto_resize(false)`，避免主线程同步重入 `send_user_message` 自死锁。
+    // 父窗口子类已全程按物理像素同步 `WRY_WEBVIEW` 与 `controller.SetBounds`，关闭 `auto_resize`
+    // 可阻止最小化 `Resized(0, 0)` 把 WebView2 压成 `0×0`（销毁合成帧导致还原闪黑）并与同步缩放竞态。
+    if installed.load(Ordering::Acquire) {
+        let _ = webview.set_auto_resize(false);
     }
-    sync_webview_to_parent(parent_hwnd, wv_hwnd, controller, false, true);
 }

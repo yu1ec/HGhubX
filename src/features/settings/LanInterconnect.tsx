@@ -98,6 +98,8 @@ export default function LanInterconnect({
     setHlsAdFilter,
     autoplayMode,
     setAutoplayMode,
+    playbackPrefsUpdatedAt,
+    setPlaybackPrefsUpdatedAt,
   } = usePreferences();
   const { activeSource, sourceState, refreshSourceState } = useSourceState();
   const toast = useToast();
@@ -151,10 +153,11 @@ export default function LanInterconnect({
     let networkProxy: LanSyncPayload["networkProxy"];
     try {
       const px = await api.proxyState();
+      const updatedAt = typeof px.updated_at === "number" && px.updated_at > 0 ? px.updated_at : undefined;
       if (px.mode === "custom" && px.url?.trim()) {
-        networkProxy = { mode: "custom", url: px.url.trim() };
+        networkProxy = { mode: "custom", url: px.url.trim(), ...(updatedAt ? { updatedAt } : {}) };
       } else if (px.mode === "system" || px.mode === "off") {
-        networkProxy = { mode: px.mode };
+        networkProxy = { mode: px.mode, ...(updatedAt ? { updatedAt } : {}) };
       }
     } catch { /* optional */ }
 
@@ -166,6 +169,7 @@ export default function LanInterconnect({
       },
       sourceOrg: exportSourceOrganizationMap(ids),
       playbackPrefs: {
+        ...(playbackPrefsUpdatedAt > 0 ? { updatedAt: playbackPrefsUpdatedAt } : {}),
         preferHevc,
         autoLine: autoLineEnabled(),
         ...(lineBySource ? { lineBySource } : {}),
@@ -188,13 +192,20 @@ export default function LanInterconnect({
     skipOutroSecs,
     hlsAdFilter,
     autoplayMode,
+    playbackPrefsUpdatedAt,
   ]);
 
-  const applyIncomingSync = useCallback(async (payload: LanSyncPayload) => {
+  const applyIncomingSync = useCallback(async (
+    payload: LanSyncPayload,
+    meta?: { fromDeviceId?: string; fromName?: string; role?: "initiator" | "responder" },
+  ) => {
     const summary = await applyStandardLanSyncPayload(payload, {
       installedSourceIds: installedIds,
       activeSourceId: activeSource?.id ?? null,
       accountScope,
+      role: meta?.role,
+      playbackPrefsUpdatedAt,
+      setPlaybackPrefsUpdatedAt,
       mergePeerLibraries,
       setPreferHevc,
       setSkipIntroSecs,
@@ -208,6 +219,8 @@ export default function LanInterconnect({
     installedIds,
     activeSource?.id,
     accountScope,
+    playbackPrefsUpdatedAt,
+    setPlaybackPrefsUpdatedAt,
     mergePeerLibraries,
     setPreferHevc,
     setSkipIntroSecs,

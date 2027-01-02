@@ -7,6 +7,7 @@ import {
   isDesktopMiniPipSupported,
   subscribeDesktopMiniPip,
 } from "../../shared/model/desktopMiniPip";
+import { isNativeUnderlayActive } from "./native/engine";
 import {
   enterNativePip,
   hasIosNativePipController,
@@ -29,6 +30,10 @@ export type TogglePipOptions = {
   onNotice?: (message: string) => void;
 };
 
+function isNativeProxyVideo(video?: HTMLVideoElement | null): boolean {
+  return video?.dataset.hgNativeProxy === "1" || isNativeUnderlayActive();
+}
+
 /**
  * True when manual Picture-in-Picture / floating mini-window playback is available
  * on the current runtime (never on Android TV).
@@ -38,6 +43,7 @@ export function isManualPipSupported(video?: HTMLVideoElement | null): boolean {
   if (isDesktopMiniPipSupported()) return true;
   if (isAndroid && isNativePipSupported()) return true;
   if (isIos && hasIosNativePipController()) return true;
+  if (isNativeProxyVideo(video)) return false;
   return isWebPipSupported(video);
 }
 
@@ -102,11 +108,20 @@ export function toggleUniversalPip(
       opts.onNotice?.(tr("player.pipWaitForVideo"));
       return;
     }
-    if (!isNativePipActive()) opts.onBeforeEnter?.();
+    const starting = !isNativePipActive();
     setPipTargetVideo(video);
-    if (!toggleIosNativePip()) {
-      opts.onNotice?.(tr("player.pipUnavailable"));
-    }
+    void Promise.resolve(toggleIosNativePip()).then((ok) => {
+      if (ok) {
+        if (starting) opts.onBeforeEnter?.();
+      } else {
+        opts.onNotice?.(tr("player.pipUnavailable"));
+      }
+    });
+    return;
+  }
+
+  if (isNativeProxyVideo(video)) {
+    opts.onNotice?.(tr("player.pipUnavailable"));
     return;
   }
 

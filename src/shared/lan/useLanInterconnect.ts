@@ -11,6 +11,7 @@ import { N_, tr, trDynamic } from "../i18n";
 import { parseLanQrTarget, setKnownLocalLanIps } from "../lib/qrDecode";
 import { readLanBgSync, writeLanBgSync } from "../storage/storage";
 import { mergeAndSortLanPeers } from "./peers";
+import type { LanSyncRole } from "./merge";
 import { setActiveLanSessionSnapshot } from "./activeSession";
 import {
   LAN_EVENTS,
@@ -75,7 +76,7 @@ export type UseLanInterconnectOptions = {
   getLocalSnapshot: () => LanSyncPayload | Promise<LanSyncPayload>;
   applyIncomingSync: (
     payload: LanSyncPayload,
-    meta?: { fromDeviceId?: string; fromName?: string },
+    meta?: { fromDeviceId?: string; fromName?: string; role?: LanSyncRole },
   ) => void | string | Promise<void | string>;
   onSourcesChanged?: (event?: { importedCount: number; fromName?: string }) => void | Promise<void>;
   onCookiesReceived?: (event: SourceCookiesUpdatedEvent) => void;
@@ -454,6 +455,7 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
         optionsRef.current.applyIncomingSync(ev.payload, {
           fromDeviceId: ev.fromDeviceId,
           fromName: ev.fromName,
+          role: "responder",
         }),
       )
         .then((summary) => {
@@ -876,15 +878,13 @@ export function useLanInterconnect(options: UseLanInterconnectOptions): LanInter
       if (selection?.danmakuConfig !== false) {
         payload.danmakuConfig ??= { servers: [], blockedKeywords: [] };
       }
-      if (selection?.networkProxy === true) {
-        payload.networkProxy ??= { mode: "system" };
-      }
       const res = await api.lanSyncState(session.sessionId, payload);
       if (res.remotePayload) {
         const filteredRemote = filterSyncPayload(res.remotePayload, selection);
         const summary = await optionsRef.current.applyIncomingSync(filteredRemote, {
           fromDeviceId: session.peer.deviceId,
           fromName: session.peer.name,
+          role: "initiator",
         });
         if (mountedRef.current && typeof summary === "string" && summary) {
           setNotice(summary);

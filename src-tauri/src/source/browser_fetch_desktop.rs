@@ -1199,11 +1199,30 @@ fn ensure_session_webview(
     match built {
         Ok(handle) => {
             session.embedded = handle.is_embedded();
-            {
+            let still_registered = {
                 let mut guard = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(entry) = guard.by_label.get_mut(&label) {
-                    entry.embedded = session.embedded;
+                let active_label = guard
+                    .by_source
+                    .get(source_id)
+                    .is_some_and(|cur| cur == &label);
+                if active_label {
+                    if let Some(entry) = guard.by_label.get_mut(&label) {
+                        entry.embedded = session.embedded;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
                 }
+            };
+            if !still_registered {
+                handle.close_or_destroy();
+                #[cfg(target_os = "windows")]
+                if let Some(dir) = session.data_dir {
+                    remove_dir_best_effort(dir);
+                }
+                return Err("SRC_CANCELLED".to_string());
             }
             Ok((session, handle))
         }

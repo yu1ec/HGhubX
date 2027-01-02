@@ -111,11 +111,13 @@ export function syncNativeSystemBarTheme(theme: ResolvedTheme): void {
 
 /**
  * 同步应用实际深浅色主题与安全验证窗本地化标题到 Rust 宿主（不受视频全黑状态栏覆写影响）。
+ * 启动遮罩（`data-hg-launching`）覆盖期间暂缓同步，待 `releaseLaunchSurface()` 退场时统一刷新，
+ * 避免浅色主题提前覆写 Windows 主窗 `#071218` 启动底色。
  */
 export function syncNativeAppTheme(theme: ResolvedTheme): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  if (root.dataset.appEdition === "tv") return;
+  if (root.dataset.appEdition === "tv" || root.hasAttribute("data-hg-launching")) return;
   if (lastSyncedAppTheme === theme) return;
   lastSyncedAppTheme = theme;
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
@@ -152,6 +154,7 @@ export function syncNativeVerifyTitle(title: string, labels?: NativeCaptureLabel
   lastSyncedVerifyTitle = clean;
   lastSyncedCaptureLabels = cleanLabels;
   lastSyncedCaptureLabelsKey = labelsKey;
+  if (root.hasAttribute("data-hg-launching")) return;
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
   const dark = resolveDocumentTheme() === "dark";
   try {

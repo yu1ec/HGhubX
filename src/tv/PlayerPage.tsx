@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, fmtTime } from "../shared/api/api";
+import { playbackErrorTitleKey } from "../shared/api/errorFormat";
 import { N_, tr, trDynamic, useLocale } from "../shared/i18n";
 import TrackModal from "./player/TrackModal";
 import VideoSurface, { preloadHls, type VideoHandle } from "../features/playback/VideoSurface";
@@ -1123,7 +1124,7 @@ export default function PlayerPage({
           )}
           {error && (
             <div className="tv-player-message" role="alert">
-              <h2>{tr("tv.playbackInterrupted")}</h2>
+              <h2>{tr(playbackErrorTitleKey(error, N_("tv.playbackInterrupted")))}</h2>
               <p>{error}</p>
               <div className="tv-player-error-actions" data-tv-region="player-error">
                 {errorNeedsSiteAccess && openLanCookieSync && (

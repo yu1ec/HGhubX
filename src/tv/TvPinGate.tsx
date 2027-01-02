@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { api } from "../shared/api/api";
 import { tr, useLocale } from "../shared/i18n";
 import { exitApp } from "../shared/lib/appLifecycle";
 import { Logo } from "../shared/ui/icons";
@@ -308,6 +309,11 @@ export default function TvPinGate({ children }: { children: ReactNode }) {
       unregisterModal();
       window.cancelAnimationFrame(frame);
     };
+  }, [pin.locked]);
+
+  useEffect(() => {
+    if (!pin.locked) return;
+    void api.lanSessionStop({ keepBackground: false }).catch(() => {});
   }, [pin.locked]);
 
   if (!pin.locked) return <>{children}</>;

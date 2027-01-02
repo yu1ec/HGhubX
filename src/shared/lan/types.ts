@@ -152,6 +152,7 @@ export type LanSyncContentPrefs = {
 };
 
 export type LanSyncPlaybackPrefs = {
+  updatedAt?: number | null;
   preferHevc?: boolean | null;
   autoLine?: boolean | null;
   lineBySource?: Record<string, string>;
@@ -185,6 +186,7 @@ export type LanSyncDanmakuConfig = {
 };
 
 export type LanSyncNetworkProxy = {
+  updatedAt?: number | null;
   mode: "system" | "custom" | "off";
   url?: string | null;
 };

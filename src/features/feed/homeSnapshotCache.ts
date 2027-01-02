@@ -20,6 +20,7 @@ function bindClearListener(): void {
   const clearAll = () => cache.clear();
   window.addEventListener("hg:home-cache-clear", clearAll);
   window.addEventListener("hg:proxy-changed", clearAll);
+  window.addEventListener("hg:line-changed", clearAll);
 }
 
 export function readHomeSnapshot(key: string): HomeSnapshot | null {

@@ -136,6 +136,8 @@ struct ClearanceStore {
     /// Unified persisted cookie jars keyed by `source_id`.
     persisted: HashMap<String, SourcePersistedJar>,
     loaded: HashSet<String>,
+    /// Monotonically incremented on bind/clear_all so unlocked disk readers never resurrect deleted jars.
+    clear_epoch: u64,
 }
 
 impl ClearanceStore {
@@ -145,6 +147,7 @@ impl ClearanceStore {
             routing: HashMap::new(),
             persisted: HashMap::new(),
             loaded: HashSet::new(),
+            clear_epoch: 0,
         }
     }
 }
@@ -511,19 +514,22 @@ fn ensure_jar_loaded(source_id: &str) {
     if !is_safe_id(source_id) {
         return;
     }
-    let root = {
+    let (root, epoch) = {
         let g = STORE.read().unwrap_or_else(|e| e.into_inner());
         if g.root.is_none() || g.loaded.contains(source_id) {
             return;
         }
-        g.root.clone()
+        (g.root.clone(), g.clear_epoch)
     };
     let Some(root) = root else {
         return;
     };
     let loaded = read_jar_from_disk(&root, source_id);
     let mut g = STORE.write().unwrap_or_else(|e| e.into_inner());
-    if g.root.as_deref() == Some(root.as_path()) && !g.loaded.contains(source_id) {
+    if g.root.as_deref() == Some(root.as_path())
+        && g.clear_epoch == epoch
+        && !g.loaded.contains(source_id)
+    {
         if let Some(jar) = loaded {
             g.persisted.insert(source_id.to_string(), jar);
         }
@@ -538,6 +544,7 @@ pub(crate) fn bind(app_data_dir: &Path) {
     g.routing.clear();
     g.persisted.clear();
     g.loaded.clear();
+    g.clear_epoch = g.clear_epoch.wrapping_add(1);
 }
 
 fn cookie_host_matches(cookie_host: &str, target_host: &str) -> bool {
@@ -1112,6 +1119,7 @@ pub(crate) fn clear_all_sources() -> Result<(), String> {
     let _io = IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = {
         let mut g = STORE.write().unwrap_or_else(|e| e.into_inner());
+        g.clear_epoch = g.clear_epoch.wrapping_add(1);
         g.routing.clear();
         g.persisted.clear();
         g.loaded.clear();
@@ -1130,6 +1138,10 @@ pub(crate) fn clear_all_sources() -> Result<(), String> {
             }
         }
     }
+    let mut g = STORE.write().unwrap_or_else(|e| e.into_inner());
+    g.clear_epoch = g.clear_epoch.wrapping_add(1);
+    g.persisted.clear();
+    g.loaded.clear();
     Ok(())
 }
 
@@ -1223,7 +1235,7 @@ pub(crate) fn list_all_source_cookie_statuses(
     if sources.is_empty() {
         return Vec::new();
     }
-    let (root, missing): (Option<PathBuf>, Vec<String>) = {
+    let (root, epoch, missing): (Option<PathBuf>, u64, Vec<String>) = {
         let g = STORE.read().unwrap_or_else(|e| e.into_inner());
         let Some(ref root) = g.root else {
             return build_cookie_overview(&g, sources);
@@ -1234,7 +1246,7 @@ pub(crate) fn list_all_source_cookie_statuses(
                 (is_safe_id(id) && !g.loaded.contains(id.as_str())).then(|| id.clone())
             })
             .collect();
-        (Some(root.clone()), missing)
+        (Some(root.clone()), g.clear_epoch, missing)
     };
     if let Some(root) = root {
         if !missing.is_empty() {
@@ -1274,7 +1286,7 @@ pub(crate) fn list_all_source_cookie_statuses(
                 })
             };
             let mut g = STORE.write().unwrap_or_else(|e| e.into_inner());
-            if g.root.as_deref() == Some(root.as_path()) {
+            if g.root.as_deref() == Some(root.as_path()) && g.clear_epoch == epoch {
                 for (id, jar_opt) in loaded {
                     if !g.loaded.contains(&id) {
                         if let Some(jar) = jar_opt {

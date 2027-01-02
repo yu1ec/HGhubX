@@ -546,15 +546,20 @@ export function installRemoteController() {
     }
     const key = eventKey(event);
     const activeEl = document.activeElement;
+    if (interceptors.length > 0 && runInterceptors(key ?? (event.key === "Tab" ? "tab" : "other"))) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      notifyActivity();
+      clearConfirmHold();
+      if (key && onePerPress.has(key)) pressed.add(key);
+      if (key === "back") lastBack = performance.now();
+      return;
+    }
     if (isEditableTextInput(activeEl) && shouldPassKeyToTextInput(event, key, activeEl)) {
       notifyActivity();
       return;
     }
     if (!key && event.key !== "Tab") {
       notifyActivity();
-      if (interceptors.length > 0 && runInterceptors("other")) {
-        event.preventDefault(); event.stopImmediatePropagation();
-      }
       return;
     }
     event.preventDefault(); event.stopImmediatePropagation();
@@ -562,11 +567,6 @@ export function installRemoteController() {
     if (key && onePerPress.has(key)) {
       if (event.repeat || pressed.has(key)) return;
       pressed.add(key);
-    }
-    if (interceptors.length > 0 && runInterceptors(key ?? "tab")) {
-      clearConfirmHold();
-      if (key === "back") lastBack = performance.now();
-      return;
     }
     if (!key) {
       clearConfirmHold();

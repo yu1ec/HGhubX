@@ -1,4 +1,4 @@
-import { BASE_MESSAGES, isMessageKey, tr, trDynamic, type MessageKey } from "../i18n";
+import { BASE_MESSAGES, isMessageKey, N_, tr, trDynamic, type MessageKey } from "../i18n";
 
 export type ApiErrorCode =
   | "AUTH_401"
@@ -815,3 +815,47 @@ export function formatSourceImportError(rawError: unknown): { message: string; n
   }
   return { message: classified ? classified.message : trDynamic(raw), networkish: false };
 }
+
+export type PlaybackAccessRestriction = "unlock" | "sign_in" | null;
+
+const PLAYBACK_NON_ACCESS_CODE_RE =
+  /\b(?:MEDIA_[A-Z0-9_]+|NET_[A-Z0-9_]+|SEC_POLICY(?:_[A-Z0-9_]+)?|HTTP[\s_]\d{3}|SRC_(?:TIMEOUT|PARSE|RUNTIME|UNSUPPORTED|CANCELLED))\b/i;
+
+const PLAYBACK_UNLOCK_HINT_RE =
+  /金币|金幣|付费|付費|解锁|解鎖|会员|會員|购买|購買|点播|點播|试看|試看|积分不足|積分不足|余额不足|餘額不足|点数不足|點數不足|暂无观看权限|暫無觀看權限|无观看权限|無觀看權限|无权限观看|無權限觀看|无权观看|無權觀看|需要权限|需要權限|\b(?:vip|svip|paywall|coins?|unlock(?:ed)?|premium\s+only|members?\s+only|paid\s+(?:episode|video|content)|subscription\s+required|purchase\s+required)\b/i;
+
+const PLAYBACK_SIGN_IN_HINT_RE =
+  /需登录|需登入|需要登录|需要登入|请先登录|請先登入|请登录|請登入|登录后|登入後|未登录|未登入|重新登录|重新登入|账号权限|帳號權限|\b(?:sign\s+in|log\s+in|login\s+required|sign-?in\s+required|not\s+logged\s+in|auth(?:entication)?\s+required)\b/i;
+
+/**
+ * Identify explicit login / VIP / coin / paywall playback restrictions returned by a source,
+ * while excluding generic HTTP/network/security/media-transport failures.
+ */
+export function classifyPlaybackAccessRestriction(err: unknown): PlaybackAccessRestriction {
+  if (!err) return null;
+  const raw = (
+    typeof err === "string"
+      ? err
+      : err instanceof Error
+        ? err.message
+        : ""
+  ).trim();
+  if (!raw) return null;
+  if (PLAYBACK_NON_ACCESS_CODE_RE.test(raw)) return null;
+  const metaCode = typeof err === "object" ? (err as Partial<ApiCallError>).code : undefined;
+  const code = metaCode ?? classifyApiError(raw).code;
+  if (code === "AUTH_401") return "sign_in";
+  if (code !== "APP_ERROR" && code !== "SRC_SITE_ACCESS") return null;
+  if (PLAYBACK_UNLOCK_HINT_RE.test(raw)) return "unlock";
+  if (PLAYBACK_SIGN_IN_HINT_RE.test(raw)) return "sign_in";
+  return null;
+}
+
+/** Pick an accurate playback overlay headline for access-restricted vs generic load errors. */
+export function playbackErrorTitleKey(err: unknown, fallbackKey: MessageKey): MessageKey {
+  const restriction = classifyPlaybackAccessRestriction(err);
+  if (restriction === "unlock") return N_("feed.videoRequiresUnlock");
+  if (restriction === "sign_in") return N_("feed.videoRequiresSignIn");
+  return fallbackKey;
+}
+

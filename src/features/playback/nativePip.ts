@@ -47,7 +47,7 @@ const dismissHandlers = new Set<() => void>();
 
 let listenerBound = false;
 let iosTauriPipListenerBound = false;
-let iosNativePipToggle: ((wantStart: boolean) => boolean) | null = null;
+let iosNativePipToggle: ((wantStart: boolean) => boolean | Promise<boolean>) | null = null;
 let nativePipActive = false;
 let probedBridge: AndroidPipBridge | undefined;
 let supportedBridge: AndroidPipBridge | undefined;
@@ -283,7 +283,7 @@ function ensureNativePipListener(): void {
   }
 }
 
-export function registerIosNativePipController(toggle: (wantStart: boolean) => boolean): () => void {
+export function registerIosNativePipController(toggle: (wantStart: boolean) => boolean | Promise<boolean>): () => void {
   ensureNativePipListener();
   iosNativePipToggle = toggle;
   return () => {
@@ -295,7 +295,7 @@ export function hasIosNativePipController(): boolean {
   return isIos && iosNativePipToggle !== null;
 }
 
-export function toggleIosNativePip(): boolean {
+export function toggleIosNativePip(): boolean | Promise<boolean> {
   ensureNativePipListener();
   if (!iosNativePipToggle) return false;
   return iosNativePipToggle(!isNativePipActive());

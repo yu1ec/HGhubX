@@ -12,20 +12,22 @@ const RECOMMENDED_MAX: usize = 20;
 static TRUSTED_MIRRORS: Lazy<RwLock<HashMap<String, Vec<String>>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 static UNSUPPORTED_MIRRORS: Lazy<RwLock<HashSet<String>>> = Lazy::new(|| RwLock::new(HashSet::new()));
 
-fn active_mirror_key() -> Option<String> {
-    crate::source::store_arc()
-        .active_snapshot()
-        .map(|s| format!("{}@{}@{}", s.package.manifest.id, s.package.manifest.version, s.package.code_sha256()))
+fn active_mirror_ctx() -> Option<(String, String, u64)> {
+    let epoch = crate::source::runtime::active_source_epoch();
+    crate::source::store_arc().active_snapshot().map(|s| {
+        let sid = s.package.manifest.id.clone();
+        let key = format!("{}@{}@{}", sid, s.package.manifest.version, s.package.code_sha256());
+        (sid, key, epoch)
+    })
 }
 
 pub(super) fn active_mirrors_unsupported() -> bool {
-    active_mirror_key().is_some_and(|k| UNSUPPORTED_MIRRORS.read().ok().is_some_and(|s| s.contains(&k)))
+    active_mirror_ctx().is_some_and(|(_, k, _)| UNSUPPORTED_MIRRORS.read().ok().is_some_and(|s| s.contains(&k)))
 }
 
-fn remember_published(items: &[Value]) {
-    let scope = crate::source::active_source_id();
+fn remember_published(scope: &str, items: &[Value]) {
     let mut all = TRUSTED_MIRRORS.write().unwrap_or_else(|error| error.into_inner());
-    let known = all.entry(scope).or_default();
+    let known = all.entry(scope.to_owned()).or_default();
     for origin in items.iter().filter_map(|item| item.get("url").and_then(Value::as_str)) {
         if !known.iter().any(|value| value == origin) {
             if known.len() >= 256 { known.remove(0); }
@@ -59,19 +61,27 @@ pub fn is_fixed(url: &str) -> bool {
 
 /// Ask the active QuickJS source plugin to discover mirrors (if implemented).
 pub async fn mirrors() -> Result<Value, String> {
-    let key = active_mirror_key();
+    let ctx = active_mirror_ctx();
     let raw = match crate::source::invoke_active("discoverMirrors", json!({}), None, None).await {
         Ok(v) => v,
         Err(err) => {
             if err.starts_with("SRC_UNSUPPORTED:") {
-                if let (Some(k), Ok(mut set)) = (key, UNSUPPORTED_MIRRORS.write()) {
-                    if set.len() >= 64 { set.clear(); }
-                    set.insert(k);
+                if let Some((ref sid, ref k, epoch)) = ctx {
+                    if crate::source::runtime::active_source_epoch() == epoch && crate::source::active_source_id() == *sid {
+                        if let Ok(mut set) = UNSUPPORTED_MIRRORS.write() {
+                            if set.len() >= 64 { set.clear(); }
+                            set.insert(k.clone());
+                        }
+                    }
                 }
             }
             return Err(err);
         }
     };
+    let still_same = ctx.as_ref().is_some_and(|(sid, _, epoch)| {
+        crate::source::runtime::active_source_epoch() == *epoch && crate::source::active_source_id() == *sid
+    });
+    if !still_same { return Err("SRC_CANCELLED".into()); }
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     if let Some(arr) = raw.get("items").and_then(Value::as_array) {
@@ -84,7 +94,13 @@ pub async fn mirrors() -> Result<Value, String> {
             }
         }
     }
-    if !items.is_empty() { remember_published(&items); }
+    if !items.is_empty() {
+        if let Some((ref sid, _, epoch)) = ctx {
+            if crate::source::runtime::active_source_epoch() == epoch && crate::source::active_source_id() == *sid {
+                remember_published(sid, &items);
+            }
+        }
+    }
     let mut recommended = Vec::new();
     let mut rec_seen = HashSet::new();
     if let Some(cur) = crate::net::normalize_base(&crate::net::base()) {

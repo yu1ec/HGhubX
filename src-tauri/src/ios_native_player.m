@@ -875,9 +875,8 @@ static char *hg_execute_on_main(
         } else if ([action isEqualToString:@"rate"]) {
             [cur setRateValue:x];
         } else if ([action isEqualToString:@"pip"]) {
-            if (![cur togglePip:(x >= 0.5)]) {
-                return NULL;
-            }
+            BOOL ok = [cur togglePip:(x >= 0.5)];
+            return hg_json_cstr(@{ @"ok": @(ok) });
         } else if ([action isEqualToString:@"tracks"]) {
             return hg_json_cstr([cur tracksDict]);
         } else if ([action isEqualToString:@"audio"] || [action isEqualToString:@"subtitle"]) {

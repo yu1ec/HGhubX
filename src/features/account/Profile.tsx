@@ -2530,7 +2530,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     placeholder={tr("account.filterLoadedItemsPending")}
                     ariaLabel={tr("account.filterLoadedItems")}
                     clearLabel={tr("common.clearFilter")}
-                    className={favSourceSelect ? "flex-1 min-w-[180px] max-w-full" : undefined}
+                    className="flex-1 min-w-[180px] max-w-full"
                     data-library-search=""
                   />
                 )}

@@ -214,6 +214,32 @@ export function deleteSourceGroup(state: SourceOrganization, id: string): Source
   return { ...next, groups: state.groups.filter(group => group.id !== id) };
 }
 
+export function moveSourceGroup(state: SourceOrganization, id: string, delta: -1 | 1): SourceOrganization {
+  const index = state.groups.findIndex(group => group.id === id);
+  const target = index + delta;
+  if (index < 0 || target < 0 || target >= state.groups.length) return state;
+  const groups = [...state.groups];
+  [groups[index], groups[target]] = [groups[target], groups[index]];
+  return { ...state, groups };
+}
+
+export function reorderSourceGroups(state: SourceOrganization, orderedIds: readonly string[]): SourceOrganization {
+  if (orderedIds.length !== state.groups.length) return state;
+  const byId = new Map(state.groups.map(group => [group.id, group]));
+  const seen = new Set<string>();
+  const groups: SourceGroup[] = [];
+  let changed = false;
+  for (let i = 0; i < orderedIds.length; i += 1) {
+    const id = orderedIds[i];
+    const group = byId.get(id);
+    if (!group || seen.has(id)) return state;
+    seen.add(id);
+    groups.push(group);
+    if (state.groups[i].id !== id) changed = true;
+  }
+  return changed ? { ...state, groups } : state;
+}
+
 /** Stable partition: pinned sources first, preserving repository order (active first, then name) within each group. */
 export function sortSourcesWithPinned<T extends { id: string }>(
   sources: readonly T[],

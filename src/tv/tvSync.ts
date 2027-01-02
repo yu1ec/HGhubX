@@ -1,12 +1,18 @@
 import { api, type TvSyncEnvelope } from "../shared/api/api";
 import { tr } from "../shared/i18n";
-import { applyIncomingSourceOrganization } from "../shared/lan/merge";
+import {
+  applyIncomingSourceOrganization,
+  effectivePlaybackPrefsUpdatedAt,
+  shouldApplyIncomingPlaybackPrefs,
+  shouldApplyIncomingProxy,
+  type LanSyncRole,
+} from "../shared/lan/merge";
 import type { LanSyncPayload } from "../shared/lan/types";
 import { mergeContentPreferences } from "../shared/model/contentPreferences";
 import { setAutoLine } from "../shared/network/autoLine";
 import { mergeIncomingDanmakuConfig } from "../features/danmaku/danmakuStore";
 import { mergeSourceLibraryBuckets, mergeSyncedLibrary } from "./library";
-import { setPlaybackPreferences } from "./preferences";
+import { getPlaybackPreferencesUpdatedAt, setPlaybackPreferences } from "./preferences";
 
 export async function applyTvSyncEnvelope(env: TvSyncEnvelope): Promise<string> {
   const { sync, source } = env;
@@ -60,6 +66,7 @@ export type TvLanSyncApplyResult = {
   history: number;
   sourcesMerged: number;
   prefsApplied: boolean;
+  lineApplied: boolean;
 };
 
 /** Apply a source-scoped v2 `LanSyncPayload` into TV IndexedDB library and preferences. */
@@ -68,6 +75,7 @@ export async function applyTvLanSyncPayload(
   options?: {
     installedSourceIds?: Iterable<string>;
     activeSourceId?: string | null;
+    role?: LanSyncRole;
   },
 ): Promise<TvLanSyncApplyResult> {
   if (!payload || typeof payload !== "object") {
@@ -78,9 +86,11 @@ export async function applyTvLanSyncPayload(
       history: 0,
       sourcesMerged: 0,
       prefsApplied: false,
+      lineApplied: false,
     };
   }
 
+  const role: LanSyncRole = options?.role ?? "responder";
   const parts: string[] = [];
   let favs = 0;
   let postFavs = 0;
@@ -99,6 +109,7 @@ export async function applyTvLanSyncPayload(
   }
 
   let prefsApplied = false;
+  let lineApplied = false;
   if (payload.contentPrefs) {
     mergeContentPreferences(payload.contentPrefs);
     prefsApplied = true;
@@ -117,7 +128,8 @@ export async function applyTvLanSyncPayload(
   }
 
   const pb = payload.playbackPrefs;
-  if (pb) {
+  if (pb && shouldApplyIncomingPlaybackPrefs(getPlaybackPreferencesUpdatedAt(), pb, role)) {
+    const incomingTs = effectivePlaybackPrefsUpdatedAt(pb);
     const patch: Parameters<typeof setPlaybackPreferences>[0] = {};
     if (typeof pb.preferHevc === "boolean") {
       patch.quality = pb.preferHevc ? "hevc" : "main";
@@ -136,6 +148,7 @@ export async function applyTvLanSyncPayload(
       patch.autoplayNext = pb.autoplayNext;
     }
     if (Object.keys(patch).length > 0) {
+      if (incomingTs > 0) patch.updatedAt = incomingTs;
       try {
         setPlaybackPreferences(patch);
         prefsApplied = true;
@@ -146,18 +159,22 @@ export async function applyTvLanSyncPayload(
     if (typeof pb.autoLine === "boolean") {
       await setAutoLine(pb.autoLine).catch(() => {});
       if (!pb.autoLine && activeLine) {
-        await api.lineSet(activeLine).catch(() => {});
+        await api.lineSet(activeLine).then(() => { lineApplied = true; }).catch(() => {});
       }
       prefsApplied = true;
     } else if (activeLine) {
-      await api.lineSet(activeLine).catch(() => {});
+      await api.lineSet(activeLine).then(() => { lineApplied = true; }).catch(() => {});
       prefsApplied = true;
     }
   }
 
   if (payload.networkProxy) {
     const px = payload.networkProxy;
-    if (px.mode === "system" || px.mode === "off" || (px.mode === "custom" && px.url?.trim())) {
+    const current = await api.proxyState().catch(() => null);
+    const localProxy = current
+      ? { mode: current.mode, url: current.url, updatedAt: current.updated_at }
+      : null;
+    if (shouldApplyIncomingProxy(localProxy, px, role)) {
       await api
         .proxySet(px.mode, px.mode === "custom" ? (px.url?.trim() || "") : "")
         .then(() => {
@@ -176,5 +193,6 @@ export async function applyTvLanSyncPayload(
     history,
     sourcesMerged,
     prefsApplied,
+    lineApplied,
   };
 }

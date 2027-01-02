@@ -1114,14 +1114,13 @@ pub async fn source_activate(
     id: Option<String>,
 ) -> Result<SharedSourceStateSnapshot, String> {
     let started = Instant::now();
-    let prev_active = active_source_id();
     let store = store_arc();
-    let snap = tokio::task::spawn_blocking(move || store.activate_shared(id))
+    let (snap, changed) = tokio::task::spawn_blocking(move || store.activate_shared_with_change(id))
         .await
         .map_err(|e| crate::i18n_err::fmt1("error.sourceStoreIoFailed", e))??;
     let stored = Instant::now();
-    let changed = snap.active_source_id.as_deref().unwrap_or("") != prev_active.as_str();
     let browser_clear_returned = if changed {
+        super::runtime::cancel_active_source_calls();
         super::browser_fetch::clear_all_if_active(Some(&app));
         let ts = Instant::now();
         sync_active_source_side_effects(false).await;

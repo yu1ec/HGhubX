@@ -23,7 +23,7 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 pub(super) struct StreamInfo {
     cookie: Ptr,
     read: unsafe extern "C" fn(Ptr, *mut c_char, u64) -> i64,
-    seek: unsafe extern "C" fn(Ptr, i64) -> i64,
+    seek: Option<unsafe extern "C" fn(Ptr, i64) -> i64>,
     size: unsafe extern "C" fn(Ptr) -> i64,
     close: unsafe extern "C" fn(Ptr),
     cancel: unsafe extern "C" fn(Ptr),
@@ -356,12 +356,13 @@ unsafe extern "C" fn open(data: Ptr, name: *mut c_char, info: *mut StreamInfo) -
     let Ok(initial) = src.run_cancellable(src.open_initial()) else {
         return LOADING_FAILED;
     };
+    let is_seekable = matches!(&initial, Mode::Seekable { .. });
     *guard = initial;
     unsafe {
         info.write(StreamInfo {
             cookie: data,
             read,
-            seek,
+            seek: is_seekable.then_some(seek),
             size,
             close,
             cancel,
@@ -465,7 +466,7 @@ unsafe extern "C" fn seek(data: Ptr, offset: i64) -> i64 {
             *pos = offset as u64;
             offset
         }
-        _ => -20, // MPV_ERROR_UNSUPPORTED: live / unseekable stream
+        _ => -18, // MPV_ERROR_UNSUPPORTED: live / unseekable stream
     }
 }
 

@@ -891,7 +891,7 @@ impl SourceStore {
                     let raw = fs::read(path)
                         .map_err(|_| crate::i18n_err::key("error.sourceNotFound"))?;
                     let trimmed = trim_json_bytes(&raw)
-                        .ok_or_else(|| crate::i18n_err::key("error.sourceInvalidJson"))?;
+                        .ok_or_else(|| crate::i18n_err::fmt1("error.sourceInvalidJson", "invalid JSON"))?;
                     if trimmed.len() > super::manifest::MAX_PACKAGE_JSON_BYTES {
                         return Err(crate::i18n_err::key("error.sourceSizeLimitExceeded"));
                     }
@@ -1338,7 +1338,10 @@ impl SourceStore {
             .collect())
     }
 
-    pub fn activate_shared(&self, id: Option<String>) -> Result<SharedSourceStateSnapshot, String> {
+    pub fn activate_shared_with_change(
+        &self,
+        id: Option<String>,
+    ) -> Result<(SharedSourceStateSnapshot, bool), String> {
         let preload_ver = if let Some(ref target) = id {
             let g = self.state.inner.read().unwrap_or_else(|e| e.into_inner());
             g.registry
@@ -1353,15 +1356,18 @@ impl SourceStore {
             .and_then(|(sid, ver)| self.load_or_get_package(sid, ver));
 
         let _active_io = self.state.active_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (built, pending_active_write) = {
+        let (built, changed, prev_active, prev_snapshot, pending_active_write) = {
             let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
             let mut record_mutated = false;
             if let Some(ref target) = id {
                 let Some(rec) = g.registry.records.get_mut(target) else {
                     return Err(crate::i18n_err::key("error.sourceNotFound"));
                 };
+                let matching_pkg = hydrated_pkg
+                    .as_ref()
+                    .filter(|pkg| pkg.manifest.id == *target && pkg.manifest.version == rec.version);
                 if rec.account.is_none() {
-                    if let Some(pkg) = hydrated_pkg.as_ref() {
+                    if let Some(pkg) = matching_pkg {
                         if pkg.manifest.account.is_some() {
                             rec.account = pkg.manifest.account.clone();
                             record_mutated = true;
@@ -1369,7 +1375,7 @@ impl SourceStore {
                     }
                 }
                 if rec.cover_aspect.is_none() {
-                    if let Some(pkg) = hydrated_pkg.as_ref() {
+                    if let Some(pkg) = matching_pkg {
                         if let Some(aspect) = pkg
                             .manifest
                             .media
@@ -1382,7 +1388,9 @@ impl SourceStore {
                     }
                 }
             }
-            let already_active = g.registry.active_source_id == id
+            let prev_active = g.registry.active_source_id.clone();
+            let prev_snapshot = g.active_snapshot.clone();
+            let already_active = prev_active == id
                 && g.active_snapshot
                     .as_ref()
                     .map(|s| s.package.manifest.id.as_str())
@@ -1396,14 +1404,20 @@ impl SourceStore {
                         built
                     }
                 };
-                return Ok(SharedSourceStateSnapshot(snap));
+                return Ok((SharedSourceStateSnapshot(snap), false));
             }
+            let changed = prev_active != id;
             g.registry.active_source_id = id;
             g.cached_snapshot = None;
             Self::prune_inactive_packages(&mut g);
             Self::refresh_active_snapshot(&mut g);
             let pending = if record_mutated {
-                Self::save_registry(&g)?;
+                if let Err(err) = Self::save_registry(&g) {
+                    g.registry.active_source_id = prev_active;
+                    g.cached_snapshot = None;
+                    g.active_snapshot = prev_snapshot;
+                    return Err(err);
+                }
                 None
             } else {
                 g.root
@@ -1412,14 +1426,25 @@ impl SourceStore {
             };
             let built = Self::build_snapshot(&g);
             g.cached_snapshot = Some(Arc::clone(&built));
-            (built, pending)
+            (built, changed, prev_active, prev_snapshot, pending)
         };
         // Persist `active.json` outside `inner.write()` while still serialized by `active_io_lock`,
         // so concurrent `/img`, `/hls`, `active_snapshot`, and `source_state` readers never stall on disk I/O.
         if let Some((root, active_id)) = pending_active_write {
-            Self::write_active_source_id(&root, active_id.as_deref())?;
+            if let Err(err) = Self::write_active_source_id(&root, active_id.as_deref()) {
+                let mut g = self.state.inner.write().unwrap_or_else(|e| e.into_inner());
+                g.registry.active_source_id = prev_active;
+                g.cached_snapshot = None;
+                g.active_snapshot = prev_snapshot;
+                return Err(err);
+            }
         }
-        Ok(SharedSourceStateSnapshot(built))
+        Ok((SharedSourceStateSnapshot(built), changed))
+    }
+
+    #[allow(dead_code)]
+    pub fn activate_shared(&self, id: Option<String>) -> Result<SharedSourceStateSnapshot, String> {
+        self.activate_shared_with_change(id).map(|(snap, _)| snap)
     }
 
     pub fn activate(&self, id: Option<String>) -> Result<SourceStateSnapshot, String> {

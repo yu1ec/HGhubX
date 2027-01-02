@@ -835,6 +835,7 @@ export type ProxyState = {
   effective?: string | null;
   system_proxy?: boolean;
   env_proxy?: boolean;
+  updated_at?: number;
 };
 export type ProxyProbe = { ok: boolean; status?: number | null; ms: number; error?: string; via?: string };
 

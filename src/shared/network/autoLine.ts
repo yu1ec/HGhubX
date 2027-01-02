@@ -25,7 +25,7 @@ let linesSupported = true;
 let picking = false;
 let checking = false;
 let pendingOnlinePick = false;
-let pendingPick: Promise<boolean> | null = null;
+let pendingPick: Promise<unknown> | null = null;
 let timer = 0;
 let visibleCheckTimer = 0;
 let sourceChangeTimer = 0;
@@ -200,23 +200,27 @@ export async function pickLine(reason: string, force = false): Promise<boolean> 
 async function tryMain(reason: string): Promise<void> {
   if (!linesSupported || !autoLineEnabled() || picking) return;
   picking = true;
-  try {
-    await cancellation;
-    if (!linesSupported || !autoLineEnabled()) return;
-    const result = await api.lineTryMain();
-    if (result.cancelled || !linesSupported || !autoLineEnabled()) return;
-    logLine(`[line] main(${reason}) ok=${result.probe.ok} ms=${result.probe.ms} switched=${result.switched}`);
-    if (result.switched) {
-      window.dispatchEvent(new CustomEvent("hg:line", {
-        detail: { region: "intl", host: hostOf(result.base), ms: result.probe.ms },
-      }));
-      window.dispatchEvent(new Event("hg:line-changed"));
+  const run = (async (): Promise<void> => {
+    try {
+      await cancellation;
+      if (!linesSupported || !autoLineEnabled()) return;
+      const result = await api.lineTryMain();
+      if (result.cancelled || !linesSupported || !autoLineEnabled()) return;
+      logLine(`[line] main(${reason}) ok=${result.probe.ok} ms=${result.probe.ms} switched=${result.switched}`);
+      if (result.switched) {
+        window.dispatchEvent(new CustomEvent("hg:line", {
+          detail: { region: "intl", host: hostOf(result.base), ms: result.probe.ms },
+        }));
+        window.dispatchEvent(new Event("hg:line-changed"));
+      }
+    } catch (error) {
+      logLine(`[line] main(${reason}) failed: ${(error as Error).message}`);
+    } finally {
+      picking = false;
     }
-  } catch (error) {
-    logLine(`[line] main(${reason}) failed: ${(error as Error).message}`);
-  } finally {
-    picking = false;
-  }
+  })();
+  pendingPick = run;
+  try { await run; } finally { if (pendingPick === run) pendingPick = null; }
 }
 
 async function check(reason: string): Promise<void> {

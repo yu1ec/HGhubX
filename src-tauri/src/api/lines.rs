@@ -22,8 +22,8 @@ fn is_line_selection_cancelled(selection: u64) -> Result<bool, String> {
     Ok(*LINE_SELECTION.lock().map_err(|_| "error.lineSelectionLockFailed")? != selection)
 }
 
-async fn apply_line_base(url: String, custom: bool) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || if custom { crate::net::set_custom_base(&url) } else { crate::net::set_base(&url) })
+async fn apply_line_base(url: String, custom: bool, sid: String, epoch: u64) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || if custom { crate::net::set_custom_base_for_source(&url, &sid, epoch) } else { crate::net::set_base_for_source(&url, &sid, epoch) })
         .await
         .map_err(|_| "error.lineSaveFailed".to_string())?
 }
@@ -50,10 +50,10 @@ pub async fn line_state() -> Result<Value, String> {
 pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, String> {
     let _write = LINE_WRITE_LOCK.lock().await;
     begin_line_selection()?;
-    let previous = base();
-    let applied = apply_line_base(url, false).await?;
+    let (sid, epoch, previous) = (crate::source::active_source_id(), crate::source::runtime::active_source_epoch(), base());
+    let applied = apply_line_base(url, false, sid.clone(), epoch).await?;
     crate::net::refresh_client();
-    if previous != applied { state.session.rebase_or_clear(&crate::source::active_source_id(), &applied, crate::session::rebase_trust); }
+    if previous != applied { state.session.rebase_or_clear(&sid, &applied, crate::session::rebase_trust); }
     Ok(applied)
 }
 
@@ -61,20 +61,19 @@ pub async fn line_set(state: State<'_, Api>, url: String) -> Result<String, Stri
 pub async fn line_custom_set(state: State<'_, Api>, url: String) -> Result<Value, String> {
     let _write = LINE_WRITE_LOCK.lock().await;
     begin_line_selection()?;
-    let applied = apply_line_base(url, true).await?;
+    let (sid, epoch) = (crate::source::active_source_id(), crate::source::runtime::active_source_epoch());
+    let applied = apply_line_base(url, true, sid.clone(), epoch).await?;
     crate::net::refresh_client();
     // Custom lines never join the trusted rebase: even a trusted old origin
     // must not hand its token to a user-specified site.
-    state.session.clear_source(&crate::source::active_source_id());
+    state.session.clear_source(&sid);
     Ok(json!({ "base": applied, "custom": crate::net::is_custom_line() }))
 }
 
 #[tauri::command]
 pub async fn line_reset(state: State<'_, Api>) -> Result<Value, String> {
     let default_origin = crate::source::active_default_origin();
-    if default_origin.is_empty() {
-        return Err("error.lineResetNoSource".into());
-    }
+    if default_origin.is_empty() { return Err("error.lineResetNoSource".into()); }
     let base = line_set(state, default_origin).await?;
     Ok(json!({ "base": base, "custom": false }))
 }
@@ -131,28 +130,36 @@ pub async fn line_probe(urls: Vec<String>) -> Result<Value, String> {
     Ok(crate::lines::probe(urls).await)
 }
 
+async fn finish_auto_selection(state: &Api, selection: u64, sid: &str, epoch: u64, chosen: Option<&str>) -> Result<(String, bool, bool), String> {
+    let _write = LINE_WRITE_LOCK.lock().await;
+    let previous = base();
+    if is_line_selection_cancelled(selection)? || crate::source::runtime::active_source_epoch() != epoch || crate::source::active_source_id() != sid {
+        return Ok((previous, false, true));
+    }
+    let Some(url) = chosen.filter(|u| !u.is_empty() && *u != previous) else { return Ok((previous, false, false)); };
+    match apply_line_base(url.to_owned(), false, sid.to_owned(), epoch).await {
+        Ok(next) => {
+            crate::net::refresh_client();
+            let switched = next != previous;
+            if switched { state.session.rebase_or_clear(sid, &next, crate::session::rebase_trust); }
+            Ok((previous, switched, false))
+        }
+        Err(e) if e == "error.accountOrLineChanged" => Ok((previous, false, true)),
+        Err(e) => Err(e),
+    }
+}
+
 /// 自动选线：探测主站与可信发布页镜像，全部失败时保持当前线路。
 ///
 /// 切换两端都可信（固定线路或本进程发布页确认的镜像）时保留会话并 rebase origin；
 /// 旧 origin 不可信（如自定义线路）时清空会话，绝不把 token 带给新站点。
 #[tauri::command]
 pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
-    let (selection, source_id) = (begin_line_selection()?, crate::source::active_source_id());
+    let (selection, sid, epoch) = (begin_line_selection()?, crate::source::active_source_id(), crate::source::runtime::active_source_epoch());
     crate::net::refresh_client_if_transport_changed().await;
     let pick = crate::lines::auto_pick().await;
-    let chosen = pick.get("base").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut switched = false;
-    let _write = LINE_WRITE_LOCK.lock().await;
-    let previous = base();
-    let cancelled = is_line_selection_cancelled(selection)? || crate::source::active_source_id() != source_id;
-    if !cancelled
-        && pick.get("reason").and_then(Value::as_str) != Some("all-down")
-        && !chosen.is_empty() && chosen != previous {
-        let next = apply_line_base(chosen, false).await?;
-        crate::net::refresh_client();
-        switched = next != previous;
-        if switched { state.session.rebase_or_clear(&crate::source::active_source_id(), &next, crate::session::rebase_trust); }
-    }
+    let chosen = (pick.get("reason").and_then(Value::as_str) != Some("all-down")).then(|| pick.get("base").and_then(Value::as_str)).flatten();
+    let (previous, switched, cancelled) = finish_auto_selection(&state, selection, &sid, epoch, chosen).await?;
     Ok(json!({ "previous": previous, "base": crate::net::base(), "switched": switched, "cancelled": cancelled, "pick": pick }))
 }
 
@@ -162,22 +169,11 @@ pub async fn line_auto(state: State<'_, Api>) -> Result<Value, String> {
 /// 这个只问一句「主站现在通不通」，代价一个请求，可以频繁调用。
 #[tauri::command]
 pub async fn line_try_main(state: State<'_, Api>) -> Result<Value, String> {
-    let (selection, source_id) = (begin_line_selection()?, crate::source::active_source_id());
+    let (selection, sid, epoch) = (begin_line_selection()?, crate::source::active_source_id(), crate::source::runtime::active_source_epoch());
     crate::net::refresh_client_if_transport_changed().await;
     let probe = crate::lines::try_main().await;
-    let mut switched = false;
-    let _write = LINE_WRITE_LOCK.lock().await;
-    let previous = base();
-    let cancelled = is_line_selection_cancelled(selection)? || crate::source::active_source_id() != source_id;
-    if !cancelled && probe.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-        let chosen = probe.get("base").and_then(Value::as_str).unwrap_or_default().to_string();
-        if !chosen.is_empty() && chosen != previous {
-            let next = apply_line_base(chosen, false).await?;
-            crate::net::refresh_client();
-            switched = next != previous;
-            if switched { state.session.rebase_or_clear(&crate::source::active_source_id(), &next, crate::session::rebase_trust); }
-        }
-    }
+    let chosen = probe.get("ok").and_then(Value::as_bool).unwrap_or(false).then(|| probe.get("base").and_then(Value::as_str)).flatten();
+    let (previous, switched, cancelled) = finish_auto_selection(&state, selection, &sid, epoch, chosen).await?;
     Ok(json!({ "previous": previous, "base": crate::net::base(), "switched": switched, "probe": probe, "cancelled": cancelled }))
 }
 

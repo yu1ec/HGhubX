@@ -488,3 +488,86 @@ export function applyIncomingSourceOrganization(
     return false;
   }
 }
+
+export type LanSyncRole = "initiator" | "responder";
+
+export function effectiveProxyUpdatedAt(
+  px: { mode?: string | null; url?: string | null; updatedAt?: number | null } | null | undefined,
+): number {
+  if (!px) return 0;
+  if (typeof px.updatedAt === "number" && Number.isFinite(px.updatedAt) && px.updatedAt > 0) {
+    return Math.floor(px.updatedAt);
+  }
+  return px.mode === "custom" || px.mode === "off" ? 1 : 0;
+}
+
+export function sameProxyConfig(
+  a: { mode?: string | null; url?: string | null } | null | undefined,
+  b: { mode?: string | null; url?: string | null } | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  if (a.mode !== b.mode) return false;
+  if (a.mode === "custom") return (a.url?.trim() || "") === (b.url?.trim() || "");
+  return true;
+}
+
+export function shouldApplyIncomingProxy(
+  local: { mode?: string | null; url?: string | null; updatedAt?: number | null } | null | undefined,
+  incoming: { mode?: string | null; url?: string | null; updatedAt?: number | null } | null | undefined,
+  role: LanSyncRole = "responder",
+): boolean {
+  if (!incoming) return false;
+  if (incoming.mode !== "system" && incoming.mode !== "off" && incoming.mode !== "custom") return false;
+  if (incoming.mode === "custom" && !incoming.url?.trim()) return false;
+  if (sameProxyConfig(local, incoming)) return false;
+  const localTs = effectiveProxyUpdatedAt(local);
+  const incomingTs = effectiveProxyUpdatedAt(incoming);
+  if (incomingTs > localTs) return true;
+  if (incomingTs < localTs) return false;
+  return role === "responder";
+}
+
+export function effectivePlaybackPrefsUpdatedAt(
+  pb: {
+    updatedAt?: number | null;
+    autoLine?: boolean | null;
+    skipIntroSecs?: number | null;
+    skipOutroSecs?: number | null;
+    hlsAdFilter?: boolean | null;
+    autoplayNext?: boolean | null;
+  } | null | undefined,
+): number {
+  if (!pb) return 0;
+  if (typeof pb.updatedAt === "number" && Number.isFinite(pb.updatedAt) && pb.updatedAt > 0) {
+    return Math.floor(pb.updatedAt);
+  }
+  const hasNonDefault =
+    (typeof pb.skipIntroSecs === "number" && pb.skipIntroSecs > 0) ||
+    (typeof pb.skipOutroSecs === "number" && pb.skipOutroSecs > 0) ||
+    pb.hlsAdFilter === true ||
+    pb.autoplayNext === false ||
+    pb.autoLine === false;
+  return hasNonDefault ? 1 : 0;
+}
+
+export function shouldApplyIncomingPlaybackPrefs(
+  localUpdatedAt: number | null | undefined,
+  incoming: {
+    updatedAt?: number | null;
+    autoLine?: boolean | null;
+    skipIntroSecs?: number | null;
+    skipOutroSecs?: number | null;
+    hlsAdFilter?: boolean | null;
+    autoplayNext?: boolean | null;
+  } | null | undefined,
+  role: LanSyncRole = "responder",
+): boolean {
+  if (!incoming) return false;
+  const localTs = typeof localUpdatedAt === "number" && Number.isFinite(localUpdatedAt) && localUpdatedAt > 0
+    ? Math.floor(localUpdatedAt)
+    : 0;
+  const incomingTs = effectivePlaybackPrefsUpdatedAt(incoming);
+  if (incomingTs > localTs) return true;
+  if (incomingTs < localTs) return false;
+  return role === "responder";
+}

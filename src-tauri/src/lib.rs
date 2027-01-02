@@ -148,78 +148,18 @@ fn restore_macos_webview_opaque(webview: &tauri::Webview) {
 }
 
 #[cfg(target_os = "windows")]
-static WINDOWS_MAIN_VISIBLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
+static WINDOWS_MAIN_MINIMIZED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
-fn set_windows_main_visibility(window: &tauri::Window, visible: bool, refocused: bool) {
+fn emit_windows_main_minimized(window: &tauri::Window, minimized: bool) {
     use std::sync::atomic::Ordering;
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    };
-    use windows_core::Interface;
+    use tauri::Emitter;
 
-    let prev = WINDOWS_MAIN_VISIBLE.swap(visible, Ordering::AcqRel);
-    if prev == visible && !refocused {
+    if WINDOWS_MAIN_MINIMIZED.swap(minimized, Ordering::AcqRel) == minimized {
         return;
     }
-    let Some(wv) = window.app_handle().get_webview("main") else {
-        let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
-            visible,
-            prev,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        return;
-    };
-    if wv
-        .with_webview(move |platform| {
-            // A queued minimize must not hide a window that has already returned.
-            if WINDOWS_MAIN_VISIBLE.load(Ordering::Acquire) != visible {
-                return;
-            }
-            let controller = platform.controller();
-            let core = unsafe { controller.CoreWebView2() }
-                .ok()
-                .and_then(|core| core.cast::<ICoreWebView2_19>().ok());
-            // Restore the normal memory target before asking the compositor to paint.
-            if let Some(core) = &core {
-                if visible {
-                    let _ = unsafe {
-                        core.SetMemoryUsageTargetLevel(
-                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-                        )
-                    };
-                }
-            }
-            if unsafe { controller.SetIsVisible(visible) }.is_err() {
-                // Do not let an unsuccessful transition suppress a later retry.
-                let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
-                    visible,
-                    !visible,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-                return;
-            }
-            if visible {
-                unsafe { windows_window::sync_controller_to_parent(&controller) };
-            } else if let Some(core) = &core {
-                let _ = unsafe {
-                    core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
-                };
-            }
-        })
-        .is_err()
-    {
-        let _ = WINDOWS_MAIN_VISIBLE.compare_exchange(
-            visible,
-            prev,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
+    let _ = window.app_handle().emit_to("main", "hg:window-minimized", minimized);
 }
 
 #[cfg(target_env = "ohos")]
@@ -291,9 +231,10 @@ async fn set_system_bar_theme(app: tauri::AppHandle, dark: bool) -> Result<(), S
     Ok(())
 }
 
-/// 同步当前应用深浅色主题与安全验证窗本地化标题/操作按钮文案到原生壳（供隔离验证窗与移动端卡片匹配主题）。
+/// 同步当前应用深浅色主题与安全验证窗本地化标题/操作按钮文案到原生壳（供隔离验证窗、移动端卡片与 Windows 主窗底色匹配主题）。
 #[tauri::command]
 fn sync_app_theme(
+    app: tauri::AppHandle,
     dark: bool,
     verify_title: Option<String>,
     save_label: Option<String>,
@@ -303,6 +244,26 @@ fn sync_app_theme(
     source::browser_fetch::set_app_theme_dark(dark);
     source::browser_fetch::set_app_verify_title(verify_title);
     source::browser_fetch::set_app_capture_labels(save_label, reload_label, cancel_label);
+    #[cfg(target_os = "windows")]
+    {
+        let bg = if dark {
+            // Matches HGhubX dark `--p-canvas` (#07080b).
+            tauri::window::Color(7, 8, 11, 255)
+        } else {
+            // Matches HGhubX light `--p-canvas` (#ebeef3).
+            tauri::window::Color(235, 238, 243, 255)
+        };
+        if windows_window::set_main_background_color(bg.0, bg.1, bg.2) {
+            if let Some(win) = app.get_window("main") {
+                let _ = win.set_background_color(Some(bg));
+            }
+            if let Some(wv) = app.get_webview("main") {
+                let _ = wv.set_background_color(Some(bg));
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
     Ok(())
 }
 
@@ -804,11 +765,11 @@ pub fn run() {
                     tauri::WindowEvent::Resized(size) => {
                         let minimized = (size.width == 0 && size.height == 0)
                             || window.is_minimized().unwrap_or(false);
-                        set_windows_main_visibility(window, !minimized, false);
+                        emit_windows_main_minimized(window, minimized);
                     }
                     tauri::WindowEvent::Focused(true) => {
                         if !window.is_minimized().unwrap_or(false) {
-                            set_windows_main_visibility(window, true, true);
+                            emit_windows_main_minimized(window, false);
                         }
                     }
                     _ => {}

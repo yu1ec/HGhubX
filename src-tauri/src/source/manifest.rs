@@ -610,6 +610,7 @@ pub fn encode_share_code_from_raw_json(raw: &[u8]) -> Result<String, String> {
 }
 
 /// Encode a `SourcePackage` as a Legado-style clipboard share code (`hghubx-src://<gzip+b64url>`).
+#[cfg(test)]
 pub fn encode_share_code(pkg: &SourcePackage) -> Result<String, String> {
     let raw = serde_json::to_vec(pkg)
         .map_err(|e| crate::i18n_err::fmt1("error.sourceSerializeFailed", e))?;

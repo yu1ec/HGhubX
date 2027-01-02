@@ -676,6 +676,7 @@ fn url_allowed_for_navigation_impl(
     origin_allowed(&checked, allowed_origins)
 }
 
+#[cfg(test)]
 pub(crate) fn url_allowed_for_navigation(url: &url::Url, allowed_origins: &[String]) -> bool {
     url_allowed_for_navigation_impl(
         url,

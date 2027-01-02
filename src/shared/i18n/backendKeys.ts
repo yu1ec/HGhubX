@@ -480,6 +480,8 @@ export const BACKEND_I18N_KEYS = [
   N_("error.downloadDecryptFailed"),
   N_("error.downloadMergeFailed"),
   N_("error.downloadHttpStatus"),
+  N_("error.downloadRateLimited"),
+  N_("error.downloadSessionConflict"),
   N_("error.downloadLibraryUnreadable"),
   N_("error.downloadNoSegments"),
   N_("error.downloadNoPlayUrl"),

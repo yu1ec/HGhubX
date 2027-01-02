@@ -58,6 +58,7 @@ pub async fn load_playlist(url: &str, prefix: &str, preheat: bool, skip_init: bo
         let base = base_url.as_deref().unwrap_or("");
         return Ok(Arc::new(crate::media_range::rewrite_playlist_core_opts(url, base, &text, prefix, true, preheat, skip_init)));
     }
+    let _player_host = if preheat { None } else { crate::download::begin_player_fetch(url) };
     // 缓存 key 要带请求作用域、解包声明与 prefix：同一份 m3u8 在不同 scheme 或配置代次下不混用
     let scope = crate::media_range::playlist_cache_scope();
     let cache_key = crate::media_range::playlist_cache_key(scope, prefix, url);

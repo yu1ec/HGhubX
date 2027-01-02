@@ -12,7 +12,7 @@ import { IClose, IRefresh } from "../../shared/ui/icons";
 import { SourceSelect } from "../../shared/ui/SourceSelect";
 import { useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import {
-  DOWNLOAD_CONCURRENCY_OPTIONS, dismissDownloadTask, downloadTaskForVideo, downloadTaskPercent,
+  DOWNLOAD_CONCURRENCY_OPTIONS, dismissDownloadTask, downloadTaskForVideo, downloadTaskPercent, downloadTaskWaitLabel,
   hydrateDownloadTasks, pauseDownloadTask, setDownloadConcurrency, setTaskEpisodeConcurrency, startDownloadTask,
   useDownloadConcurrency, useDownloadTasks, type DownloadTask, type DownloadTaskKind,
 } from "./downloadTasks";
@@ -32,6 +32,8 @@ export function notifyDownloadsChanged() {
 
 function taskLabel(task: DownloadTask) {
   if (task.queued) return tr("download.queued");
+  const waitLabel = downloadTaskWaitLabel(task);
+  if (waitLabel) return waitLabel;
   const ep = task.progress?.ep ?? task.eps[0] ?? 0;
   if (!task.running) return task.kind === "download" ? tr("download.pausedEp", ep) : tr("download.paused");
   return task.kind === "download" ? tr("download.downloadingEp", ep) : tr("download.merging");

@@ -567,6 +567,7 @@ fn classify_nic_name(raw: &str, is_description: bool) -> NicClass {
     NicClass::Physical
 }
 
+#[cfg(test)]
 pub(crate) fn is_excluded_nic_name(raw: &str) -> bool {
     classify_nic_name(raw, false) == NicClass::HardExcluded
 }
@@ -1740,6 +1741,7 @@ pub(crate) async fn enumerate_lan_interfaces_async() -> Vec<LanInterface> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub(crate) fn filter_and_sort_interfaces(mut list: Vec<LanInterface>) -> Vec<LanInterface> {
     list.retain(|iface| {
         is_lan_interface_candidate_ip(iface.ip, iface.netmask) && !is_excluded_nic_name(&iface.name)

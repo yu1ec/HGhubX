@@ -31,7 +31,9 @@ use crate::i18n_err;
 use crate::media_decrypt::StreamDecryptPlan;
 
 mod local_media;
+mod throttle;
 pub(crate) use local_media::{is_local_download_url, serve_local_download};
+pub(crate) use throttle::{begin_player_fetch, PlayerHostGuard};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +89,8 @@ pub struct DownloadProgress {
     pub percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episodes: Option<Vec<DownloadEpisodeProgress>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<&'static str>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -154,7 +158,7 @@ fn paused_error() -> String {
     i18n_err::key("error.downloadPaused")
 }
 
-fn check_paused(video_id: i64) -> Result<(), String> {
+pub(super) fn check_paused(video_id: i64) -> Result<(), String> {
     if pause_flag(video_id).load(Ordering::SeqCst) { Err(paused_error()) } else { Ok(()) }
 }
 
@@ -163,7 +167,7 @@ fn is_paused_error(err: &str) -> bool {
 }
 
 fn progress_episode(phase: &'static str, ep: Option<u32>, done: u32, total: u32, percent: Option<f64>) -> DownloadProgress {
-    DownloadProgress { phase, ep, done, total, percent, episodes: None }
+    DownloadProgress { phase, ep, done, total, percent, episodes: None, wait_reason: None }
 }
 
 pub(super) fn root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -939,7 +943,42 @@ fn run_ffmpeg_merge_concat(ffmpeg: &Path, inputs: &[PathBuf], output: &Path, wor
 
 // ---------- HTTP（走共享 DNS 固定 + 代理路由） ----------
 
-async fn get_download_bytes(url: &str, headers: &serde_json::Map<String, Value>) -> Result<Vec<u8>, String> {
+fn apply_download_headers(mut req: reqwest::RequestBuilder, headers: &serde_json::Map<String, Value>) -> reqwest::RequestBuilder {
+    for (k, v) in headers {
+        if let Some(s) = v.as_str() { req = req.header(k.as_str(), s); }
+    }
+    req
+}
+
+async fn classify_download_response(
+    url: &str,
+    resp: reqwest::Response,
+) -> Result<reqwest::Response, (bool, Option<std::time::Duration>, String)> {
+    let status = resp.status();
+    let code = status.as_u16();
+    throttle::log_status(url, code);
+    if status.is_success() || code == 416 {
+        return Ok(resp);
+    }
+    let headers = resp.headers().clone();
+    let retry_after = throttle::parse_retry_after(&headers);
+    if throttle::is_cf_challenge(code, &headers, None) {
+        return Err((false, None, i18n_err::fmt1("error.downloadHttpStatus", &status.to_string())));
+    }
+    if code == 403 && retry_after.is_none() {
+        let body = resp.bytes().await.unwrap_or_default();
+        if throttle::is_cf_challenge(code, &headers, Some(&body)) {
+            return Err((false, None, i18n_err::fmt1("error.downloadHttpStatus", &status.to_string())));
+        }
+        return Err((false, None, i18n_err::fmt1("error.downloadHttpStatus", &status.to_string())));
+    }
+    if throttle::is_rate_limited_status(code, &headers, None) {
+        return Err((true, retry_after, throttle::rate_limited_error()));
+    }
+    Err((false, None, i18n_err::fmt1("error.downloadHttpStatus", &status.to_string())))
+}
+
+async fn get_download_bytes(url: &str, headers: &serde_json::Map<String, Value>, ctx: &throttle::DownloadHttpCtx<'_>) -> Result<Vec<u8>, String> {
     if let Some(bytes) = crate::media_referer::resolve_inline_key(url) {
         return Ok(bytes.as_ref().clone());
     }
@@ -948,62 +987,127 @@ async fn get_download_bytes(url: &str, headers: &serde_json::Map<String, Value>)
             .ok_or_else(|| i18n_err::key("error.downloadNoPlayUrl"))?;
         return Ok(text.as_bytes().to_vec());
     }
-    get_bytes(url, headers).await
+    get_bytes(url, headers, ctx).await
 }
 
-async fn get_bytes(url: &str, headers: &serde_json::Map<String, Value>) -> Result<Vec<u8>, String> {
-    let (_, client) = crate::net::client_for_dns(url, false).await?;
-    let mut req = client.get(url);
-    for (k, v) in headers {
-        if let Some(s) = v.as_str() { req = req.header(k.as_str(), s); }
+async fn get_bytes(url: &str, headers: &serde_json::Map<String, Value>, ctx: &throttle::DownloadHttpCtx<'_>) -> Result<Vec<u8>, String> {
+    let mut last_err = throttle::rate_limited_error();
+    for attempt in 0..throttle::media_attempts() {
+        check_paused(ctx.video_id)?;
+        let _permit = throttle::acquire_download(url, ctx).await?;
+        let (_, client) = crate::net::client_for_dns(url, false).await?;
+        let req = apply_download_headers(client.get(url), headers);
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        match classify_download_response(url, resp).await {
+            Ok(resp) => {
+                let bytes = resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())?;
+                throttle::note_success(url);
+                return Ok(bytes);
+            }
+            Err((true, retry_after, err)) => {
+                last_err = err;
+                let wait = throttle::media_backoff(attempt, retry_after);
+                throttle::note_rate_limit(url, wait);
+                if attempt + 1 < throttle::media_attempts() {
+                    throttle::wait_rate_limit(ctx, wait).await?;
+                }
+            }
+            Err((false, _, err)) => return Err(err),
+        }
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() { return Err(i18n_err::fmt1("error.downloadHttpStatus", &resp.status().to_string())); }
-    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+    Err(last_err)
 }
 
 async fn stream_to_file(url: &str, headers: &serde_json::Map<String, Value>, dest: &Path, video_id: i64, ep: u32, progress: &Channel<DownloadProgress>, resume: bool) -> Result<u64, String> {
     check_paused(video_id)?;
-    let existing = if resume {
-        std::fs::metadata(dest).ok().map(|m| m.len()).unwrap_or(0)
-    } else { 0 };
-    let (_, client) = crate::net::client_for_dns(url, false).await?;
-    let mut req = client.get(url);
-    for (k, v) in headers {
-        if let Some(s) = v.as_str() { req = req.header(k.as_str(), s); }
-    }
-    if existing > 0 {
-        req = req.header("Range", format!("bytes={existing}-"));
-    }
-    let mut resp = req.send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    if status.as_u16() == 416 && existing > 0 {
-        return Ok(existing);
-    }
-    if !status.is_success() { return Err(i18n_err::fmt1("error.downloadHttpStatus", &status.to_string())); }
-    let partial = status.as_u16() == 206 && existing > 0;
-    let remain = resp.content_length().unwrap_or(0);
-    let total = if partial { existing + remain } else { remain };
-    let mut file = if partial {
-        std::fs::OpenOptions::new().append(true).open(dest).map_err(|e| e.to_string())?
-    } else {
-        std::fs::File::create(dest).map_err(|e| e.to_string())?
-    };
-    let mut done: u64 = if partial { existing } else { 0 };
-    if total > 0 {
-        let _ = progress.send(progress_episode("episode", Some(ep), 0, 0, Some((done as f64 / total as f64 * 100.0).min(100.0))));
-    }
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+    let mut last_err = throttle::rate_limited_error();
+    let mut resume_now = resume;
+    for attempt in 0..throttle::media_attempts() {
         check_paused(video_id)?;
-        use std::io::Write;
-        file.write_all(&chunk).map_err(|e| e.to_string())?;
-        done += chunk.len() as u64;
-        let _ = progress.send(progress_episode(
-            "episode", Some(ep), 0, 0,
-            if total > 0 { Some((done as f64 / total as f64 * 100.0).min(100.0)) } else { None },
-        ));
+        let existing = if resume_now {
+            std::fs::metadata(dest).ok().map(|m| m.len()).unwrap_or(0)
+        } else { 0 };
+        let percent = None;
+        let ctx = throttle::DownloadHttpCtx { video_id, ep, done: 0, total: 0, percent, progress };
+        let _permit = throttle::acquire_download(url, &ctx).await?;
+        let (_, client) = crate::net::client_for_dns(url, false).await?;
+        let mut req = apply_download_headers(client.get(url), headers);
+        if existing > 0 {
+            req = req.header("Range", format!("bytes={existing}-"));
+        }
+        let mut resp = req.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if status.as_u16() == 416 && existing > 0 {
+            throttle::note_success(url);
+            return Ok(existing);
+        }
+        if !status.is_success() {
+            match classify_download_response(url, resp).await {
+                Err((true, retry_after, err)) => {
+                    last_err = err;
+                    let wait = throttle::media_backoff(attempt, retry_after);
+                    throttle::note_rate_limit(url, wait);
+                    resume_now = true;
+                    if attempt + 1 < throttle::media_attempts() {
+                        throttle::wait_rate_limit(&ctx, wait).await?;
+                    }
+                    continue;
+                }
+                Err((false, _, err)) => return Err(err),
+                Ok(_) => return Err(i18n_err::fmt1("error.downloadHttpStatus", &status.to_string())),
+            }
+        }
+        throttle::log_status(url, status.as_u16());
+        let partial = status.as_u16() == 206 && existing > 0;
+        let remain = resp.content_length().unwrap_or(0);
+        let total = if partial { existing + remain } else { remain };
+        let mut file = if partial {
+            std::fs::OpenOptions::new().append(true).open(dest).map_err(|e| e.to_string())?
+        } else {
+            std::fs::File::create(dest).map_err(|e| e.to_string())?
+        };
+        let mut done: u64 = if partial { existing } else { 0 };
+        if total > 0 {
+            let _ = progress.send(progress_episode("episode", Some(ep), 0, 0, Some((done as f64 / total as f64 * 100.0).min(100.0))));
+        }
+        let mut stream_rate_limited = false;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    check_paused(video_id)?;
+                    use std::io::Write;
+                    file.write_all(&chunk).map_err(|e| e.to_string())?;
+                    done += chunk.len() as u64;
+                    let _ = progress.send(progress_episode(
+                        "episode", Some(ep), 0, 0,
+                        if total > 0 { Some((done as f64 / total as f64 * 100.0).min(100.0)) } else { None },
+                    ));
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    let text = err.to_string();
+                    if throttle::is_plugin_rate_limit(&text) {
+                        stream_rate_limited = true;
+                        last_err = throttle::rate_limited_error();
+                        break;
+                    }
+                    return Err(text);
+                }
+            }
+        }
+        if stream_rate_limited {
+            let wait = throttle::media_backoff(attempt, None);
+            throttle::note_rate_limit(url, wait);
+            resume_now = true;
+            if attempt + 1 < throttle::media_attempts() {
+                throttle::wait_rate_limit(&ctx, wait).await?;
+            }
+            continue;
+        }
+        throttle::note_success(url);
+        return Ok(done);
     }
-    Ok(done)
+    Err(last_err)
 }
 
 // ---------- HLS ----------
@@ -1202,18 +1306,18 @@ async fn clear_local_episode(state: &Api, video_id: i64, ep: u32, path: &Path) -
     if !mp4_has_cenc_boxes(&bytes) {
         return Ok(());
     }
-    let (_, _, plan) = resolve_play(state, video_id, ep, None).await?;
+    let (_, _, plan) = resolve_play(state, video_id, ep, None, None).await?;
     write_decrypted_mp4(path, plan.as_ref(), true).await
 }
 
-async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, plan: Option<&Arc<StreamDecryptPlan>>) -> Result<(String, String), String> {
+async fn fetch_playlist(url: &str, headers: &serde_json::Map<String, Value>, plan: Option<&Arc<StreamDecryptPlan>>, ctx: &throttle::DownloadHttpCtx<'_>) -> Result<(String, String), String> {
     if crate::media_referer::is_inline_playlist_url(url) {
         let (text, base) = crate::media_referer::resolve_inline_playlist(url)
             .ok_or_else(|| i18n_err::key("error.downloadNoPlayUrl"))?;
         let base = base.filter(|value| !value.is_empty()).unwrap_or_else(|| url.to_string());
         return Ok((text.as_str().to_string(), base));
     }
-    let raw = get_download_bytes(url, headers).await?;
+    let raw = get_download_bytes(url, headers, ctx).await?;
     let transformed = apply_playlist_decrypt(raw, plan).await?;
     let text = crate::media_unwrap::decode_playlist_response(
         url,
@@ -1232,7 +1336,8 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         let _ = std::fs::remove_dir_all(parts_dir);
     }
     std::fs::create_dir_all(parts_dir).map_err(|e| e.to_string())?;
-    let (text, playlist_base) = fetch_playlist(url, headers, plan).await?;
+    let ctx = throttle::DownloadHttpCtx { video_id, ep, done: 0, total: 0, percent: Some(0.0), progress };
+    let (text, playlist_base) = fetch_playlist(url, headers, plan, &ctx).await?;
     // 主清单：选最高分辨率变体
     let mut variant: Option<(u32, String)> = None;
     let mut lines = text.lines().peekable();
@@ -1253,7 +1358,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
         }
     }
     let playlist_url = variant.map(|(_, u)| u).unwrap_or_else(|| url.to_string());
-    let (text, media_base) = fetch_playlist(&playlist_url, headers, plan).await?;
+    let (text, media_base) = fetch_playlist(&playlist_url, headers, plan, &ctx).await?;
 
     let mut key: Option<Vec<u8>> = None;
     let mut iv: Option<[u8; 16]> = None;
@@ -1270,7 +1375,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
                 iv = None;
             } else if method.eq_ignore_ascii_case("AES-128") {
                 if let Some(uri) = parse_attr(line, "URI") {
-                    key = Some(get_download_bytes(&resolve_uri(&media_base, &uri), headers).await?);
+                    key = Some(get_download_bytes(&resolve_uri(&media_base, &uri), headers, &ctx).await?);
                 }
                 iv = parse_attr(line, "IV").and_then(|v| {
                     let hex = v.trim_start_matches("0x");
@@ -1328,7 +1433,7 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
                 continue;
             }
         }
-        let mut bytes = unwrap_download_bytes(&uri, get_download_bytes(&uri, headers).await?).await?;
+        let mut bytes = unwrap_download_bytes(&uri, get_download_bytes(&uri, headers, &ctx).await?).await?;
         if !looks_like_plain_hls_part(&bytes) {
             if let Some(k) = &part_key {
                 let ivv = part_iv.unwrap_or_else(|| {
@@ -1350,10 +1455,46 @@ async fn download_hls(url: &str, headers: &serde_json::Map<String, Value>, parts
 
 // ---------- 播放地址解析 ----------
 
-async fn resolve_play(state: &Api, video_id: i64, ep: u32, quality_id: Option<&str>) -> Result<(String, serde_json::Map<String, Value>, Option<Arc<StreamDecryptPlan>>), String> {
-    let mut info = crate::source::commands::invoke_active_with_interaction(
-        "playback", json!({ "id": video_id, "ep": ep }), state.optional_token(), None, false,
-    ).await?;
+async fn resolve_play(
+    state: &Api, video_id: i64, ep: u32, quality_id: Option<&str>,
+    progress: Option<&Channel<DownloadProgress>>,
+) -> Result<(String, serde_json::Map<String, Value>, Option<Arc<StreamDecryptPlan>>), String> {
+    let _resolve_gate = throttle::acquire_resolve().await;
+    let mut last_err = throttle::rate_limited_error();
+    let mut info = None;
+    for attempt in 0..throttle::plugin_attempts() {
+        check_paused(video_id)?;
+        match crate::source::commands::invoke_active_with_interaction(
+            "playback", json!({ "id": video_id, "ep": ep }), state.optional_token(), None, false,
+        ).await {
+            Ok(value) => {
+                info = Some(value);
+                break;
+            }
+            Err(err) => {
+                if throttle::is_site_verify(&err) || !throttle::is_throttle_failure(&err) {
+                    return Err(err);
+                }
+                last_err = if throttle::is_session_conflict(&err) {
+                    throttle::session_conflict_error()
+                } else {
+                    throttle::rate_limited_error()
+                };
+                if attempt + 1 < throttle::plugin_attempts() {
+                    let wait = throttle::plugin_backoff(attempt, None);
+                    if let Some(progress) = progress {
+                        let ctx = throttle::DownloadHttpCtx {
+                            video_id, ep, done: 0, total: 0, percent: None, progress,
+                        };
+                        throttle::wait_rate_limit(&ctx, wait).await?;
+                    } else {
+                        throttle::sleep_interruptible(video_id, wait).await?;
+                    }
+                }
+            }
+        }
+    }
+    let mut info = info.ok_or(last_err)?;
     crate::source::commands::normalize_play_info(&mut info);
     crate::media_referer::register_play_info_media(&mut info);
     let headers = info.get("headers").and_then(|h| h.as_object()).cloned().unwrap_or_default();
@@ -1410,7 +1551,7 @@ async fn download_one_episode(
     quality_id: Option<&str>, done: u32, total: u32, resume: bool, app: &AppHandle,
     on_progress: &Channel<DownloadProgress>,
 ) -> Result<EpisodeDownload, String> {
-    let (url, headers, plan) = resolve_play(state, video_id, ep, quality_id).await?;
+    let (url, headers, plan) = resolve_play(state, video_id, ep, quality_id, Some(on_progress)).await?;
     let dest = dir.join(format!("ep_{ep}.mp4"));
     let _ = on_progress.send(progress_episode("episode", Some(ep), done, total, Some(0.0)));
     let hls = looks_like_hls_url(&url) || !looks_like_direct_media_url(&url);
@@ -1456,16 +1597,28 @@ async fn download_episode_with_retry(
     on_progress: &Channel<DownloadProgress>,
 ) -> Result<EpisodeDownload, String> {
     let mut last_err = decrypt_failed();
+    let mut use_resume = resume;
     for attempt in 0..DOWNLOAD_EPISODE_ATTEMPTS {
-        let use_resume = resume && attempt == 0;
         match download_one_episode(state, ffmpeg, dir, video_id, title, ep, quality_id, done, total, use_resume, app, on_progress).await {
             Ok(rec) => return Ok(rec),
             Err(err) => {
                 if is_paused_error(&err) { return Err(err); }
-                last_err = err;
-                clear_episode_partials(dir, ep);
-                if attempt + 1 < DOWNLOAD_EPISODE_ATTEMPTS {
-                    tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(attempt + 1))).await;
+                last_err = err.clone();
+                if throttle::is_throttle_failure(&err) {
+                    use_resume = true;
+                    if attempt + 1 < DOWNLOAD_EPISODE_ATTEMPTS {
+                        let wait = throttle::plugin_backoff(attempt, None);
+                        let ctx = throttle::DownloadHttpCtx {
+                            video_id, ep, done, total, percent: None, progress: on_progress,
+                        };
+                        throttle::wait_rate_limit(&ctx, wait).await?;
+                    }
+                } else {
+                    clear_episode_partials(dir, ep);
+                    use_resume = false;
+                    if attempt + 1 < DOWNLOAD_EPISODE_ATTEMPTS {
+                        throttle::sleep_interruptible(video_id, std::time::Duration::from_millis(400 * u64::from(attempt + 1))).await?;
+                    }
                 }
             }
         }
@@ -1520,6 +1673,7 @@ pub async fn download_episodes(
         for ep in waiting { episodes.push(DownloadEpisodeProgress { ep: *ep, status: "waiting", percent: None }); }
         let _ = on_progress.send(DownloadProgress {
             phase: "episode", ep: active.first().copied(), done, total, percent: None, episodes: Some(episodes),
+            wait_reason: throttle::current_wait_reason(video_id),
         });
     };
     let mut active_eps: Vec<u32> = Vec::new();

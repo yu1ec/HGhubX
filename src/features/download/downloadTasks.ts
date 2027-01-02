@@ -406,6 +406,13 @@ export async function startDownloadTask(kind: DownloadTaskKind, videoId: number,
   }
 }
 
+export function downloadTaskWaitLabel(task: DownloadTask): string | null {
+  if (!task.running || task.queued || task.kind !== "download") return null;
+  if (task.progress?.waitReason === "rateLimit") return tr("download.rateLimitedWait");
+  if (task.progress?.waitReason === "playback") return tr("download.playbackYieldWait");
+  return null;
+}
+
 export function downloadTaskPercent(task: DownloadTask): number | null {
   if (task.kind !== "download") return null;
   const pct = task.progress?.percent;

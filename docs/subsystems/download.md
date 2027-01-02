@@ -9,7 +9,8 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
 
 ## 事实来源
 
-- 后端：[`src-tauri/src/download/mod.rs`](../../src-tauri/src/download/mod.rs) 的
+- 后端：[`src-tauri/src/download/mod.rs`](../../src-tauri/src/download/mod.rs) 与
+  [`src-tauri/src/download/throttle.rs`](../../src-tauri/src/download/throttle.rs) 的
   `download_ffmpeg`、`download_list`、`download_episodes`、`download_merge`、
   `download_append`、`download_clean_merged`、`download_mark`、`download_delete`、`download_reveal`、
   `download_merge_dir`、`download_set_merge_dir`、`download_pick_merge_dir`、
@@ -47,7 +48,8 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
 ## 运行时路径
 
 1. 下载：按集经源插件 `playback` 解析播放地址（多画质取最高非自动档），
-   并登记与播放相同的 `PlayInfo.decrypt`。地址含 `.m3u8`/`.m3u`、内联清单
+   并登记与播放相同的 `PlayInfo.decrypt`。同一时刻只解析一路播放地址。
+   地址含 `.m3u8`/`.m3u`、内联清单
    `hg-inline://playlist/`，或不是 `.mp4`/`.m4v`/`.webm`/`.mov`/`.ogv` 直链时按 HLS 下载。
    HLS 解析主清单取最高分辨率变体；内联清单与内联密钥从播放登记表读取，相对地址按清单
    基准 URL 解析。清单属性从标签后的第一项起解析，因此能读到 `EXT-X-MAP` 的 `URI`
@@ -66,6 +68,14 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
    WebView 与定时器运行，切到其他应用后下载继续，通知栏显示「正在下载」。桌面端切到其他窗口后进程继续运行。
    iOS 仅声明后台音频模式，HarmonyOS 仅声明 `audioPlayback`，系统会在切走后挂起应用，进行中的下载会中断；
    此为已核实的系统限制。退出应用后任务仍留在下载库，显示为已暂停，不自动续下。
+   下载 GET 仍走现有共享 DNS 固定与代理路由。清单、密钥、分片和直链 MP4 按媒体主机限流：
+   每主机默认最多 4 路在途下载；播放正在拉取同一主机，或距上次播放取流不足约 2 秒时，不再发起该主机的新下载请求，已在途请求继续完成。
+   本地点播 `hg-local://download/` 与预热请求不登记播放主机。
+   下载遇到 `429`、`503`，或其他带合法 `Retry-After` 的响应时，按 `Retry-After` 或 1/2/4/8 秒退避后重试当前请求，并保留已落盘分片与直链已写字节。
+   插件返回请求过于频繁或明确的会话冲突时，至少等待约 15 秒再解析，同样保留半成品。
+   Cloudflare `403` 且带 `cf-mitigated: challenge` 或验证页正文时，不当成限流。
+   一次限流后该主机有效并发减半，最低 1；冷却结束且连续成功后再每次加 1，回到上限 4。
+   等待限流或给播放让路时，任务仍显示下载中，进度带等待原因，界面分别提示站点限流或正在播放。
    下载过程中单集失败（含解密失败与瞬时网络错误）由任务内自动重试，不把进行中的任务停成「继续下载」。
    用户点「继续下载」或任务自动续下时：已完成且结构上已是明文 MP4 的集跳过；仍带 CENC 结构的已索引文件重新下载。
    HLS 跳过已落盘且已是明文 TS/MP4 的分片；半成品若仍是密文则重新下载该分片。当前流带 CENC 计划时，不复用该集旧分片。
@@ -168,6 +178,8 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
 - 本地点播只打开下载索引登记的文件；索引没有对应单集或成片时 `/seg` 返回未找到，不把本地路径暴露给前端。
 - 本地点播不得把整份本地 MP4 读进内存；超长或开放 Range 只返回当前 2 MiB 窗口。
 - 断点续传失败时该集重新下载；已写入索引且结构上已是明文的完整单集不重下。
+- 限流或会话冲突失败时保留该集半成品，任务保持下载中并显示等待原因，不把等待显示成失败。
+- Cloudflare 挑战 `403` 按站点验证或普通下载失败处理，不显示成限流等待，也不因此降低主机并发。
 
 ## 验证命令
 
@@ -175,7 +187,8 @@ concat demuxer 合并为整部文件；支持短剧每周更新后的补充合�
 cargo check --manifest-path src-tauri/Cargo.toml --lib
 pnpm build
 pnpm check:i18n
+pnpm check:i18n-packs
 node scripts/fetch-ffmpeg.mjs
 ```
 
-`pnpm build`、`pnpm check:i18n` 与实测下载/合并属手动验证；常驻回归待核实。
+`pnpm build`、`pnpm check:i18n`、`pnpm check:i18n-packs` 与实测下载/合并属手动验证；常驻回归待核实。

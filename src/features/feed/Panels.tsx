@@ -17,7 +17,7 @@ import { ICheck, IClose, IComment, IHeart, IPlayF, ISendF } from "../../shared/u
 import "../../styles/video-details.css";
 import { tr, trDynamic } from "../../shared/i18n";
 import { DownloadPanel, DownloadProgressBar } from "../download/DownloadPanel";
-import { downloadTaskAnyForVideo, downloadTaskPercent, isDownloadPanelOpen, setDownloadPanelOpen, useDownloadTasks } from "../download/downloadTasks";
+import { downloadTaskAnyForVideo, downloadTaskPercent, downloadTaskWaitLabel, isDownloadPanelOpen, setDownloadPanelOpen, useDownloadTasks } from "../download/downloadTasks";
 
 const EPISODE_CHUNK_SIZE = 50;
 
@@ -39,14 +39,17 @@ export function EpisodesPanel({ videoId, seasonPicker, title = "", episodes, cur
   const downloadTask = downloadTaskAnyForVideo(videoId) ?? tasks.find((item) => item.videoId === videoId) ?? null;
   const downloadPercent = downloadTask ? downloadTaskPercent(downloadTask) : null;
   const downloadProgress = downloadTask?.progress ?? null;
+  const downloadWaitLabel = downloadTask ? downloadTaskWaitLabel(downloadTask) : null;
   const downloadProgressLabel = !downloadTask
     ? ""
     : downloadTask.queued ? tr("download.queued")
     : !downloadTask.running
       ? (downloadTask.kind === "download" ? tr("download.pausedEp", downloadProgress?.ep ?? downloadTask.eps[0] ?? 0) : tr("download.paused"))
-      : downloadProgress?.phase === "merge" || downloadTask.kind !== "download"
-        ? tr("download.merging")
-        : tr("download.downloadingEp", downloadProgress?.ep ?? downloadTask.eps[0] ?? 0);
+      : downloadWaitLabel
+        ? downloadWaitLabel
+        : downloadProgress?.phase === "merge" || downloadTask.kind !== "download"
+          ? tr("download.merging")
+          : tr("download.downloadingEp", downloadProgress?.ep ?? downloadTask.eps[0] ?? 0);
   const gridRef = useRef<HTMLDivElement>(null);
   const chunkBarRef = useRef<HTMLDivElement>(null);
 

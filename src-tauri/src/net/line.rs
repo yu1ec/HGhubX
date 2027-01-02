@@ -55,6 +55,7 @@ pub fn trusted_auth_origin(origin: &str) -> bool {
             || BASE.read().is_ok_and(|line| line.custom && line.base == origin))
 }
 
+#[cfg(test)]
 pub(super) fn persisted_base(text: &str) -> Option<String> {
     let value: Value = serde_json::from_str(text).ok()?;
     normalize_base(value.get("base")?.as_str()?)
@@ -83,10 +84,12 @@ fn persisted_line_for_source_value(value: &Value, source_id: Option<&str>) -> Op
     persisted_line_value(value)
 }
 
+#[cfg(test)]
 pub(super) fn persisted_line(text: &str) -> Option<LineConfig> {
     serde_json::from_str::<Value>(text).ok().as_ref().and_then(persisted_line_value)
 }
 
+#[cfg(test)]
 pub(super) fn persisted_line_for_source(text: &str, source_id: Option<&str>) -> Option<LineConfig> {
     serde_json::from_str::<Value>(text).ok().as_ref().and_then(|v| persisted_line_for_source_value(v, source_id))
 }
@@ -145,6 +148,7 @@ fn save_line_doc(current: &mut LineConfig, next: LineConfig, path: Option<&std::
     Ok(written)
 }
 
+#[cfg(test)]
 pub(super) fn save_line(current: &mut LineConfig, next: LineConfig, path: Option<&std::path::Path>) -> Result<(), String> {
     save_line_doc(current, next, path, None).map(|_| ())
 }

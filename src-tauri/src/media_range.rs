@@ -4097,6 +4097,7 @@ pub(crate) async fn serve_segment(
         }
         return crate::download::serve_local_download(url, range);
     }
+    let _player_host = if preheat { None } else { crate::download::begin_player_fetch(url) };
     if crate::media_referer::is_inline_media_url(url) {
         if let Some((text, base_url)) = crate::media_referer::resolve_inline_playlist(url) {
             let base = base_url.as_deref().unwrap_or("");
@@ -4342,6 +4343,7 @@ pub(crate) struct StreamedSegment {
     cache: Option<StreamCacheRecorder>,
     resource: Option<String>,
     started: Option<Instant>,
+    player_hold: Option<crate::download::PlayerHostGuard>,
 }
 
 pub(crate) enum StreamDecision {
@@ -4836,6 +4838,7 @@ async fn open_stream_once(
                 cache: None,
                 resource: None,
                 started: None,
+                player_hold: None,
             })));
         }
         if matches!(status, 400 | 403 | 405 | 501) {
@@ -4900,6 +4903,7 @@ async fn open_stream_once(
                             cache: None,
                             resource: None,
                             started: None,
+                            player_hold: None,
                         })));
                     }
                 }
@@ -4953,6 +4957,7 @@ async fn open_stream_once(
             cache: None,
             resource: None,
             started: None,
+            player_hold: None,
         })));
     }
 
@@ -5057,6 +5062,7 @@ async fn open_stream_once(
             cache,
             resource: None,
             started: None,
+            player_hold: None,
         })));
     }
 
@@ -5129,6 +5135,7 @@ async fn open_stream_once(
             cache,
             resource: None,
             started: None,
+            player_hold: None,
         })));
     }
 
@@ -5185,6 +5192,7 @@ pub(crate) async fn open_stream_segment(
     if target.is_empty() || preheat || crate::media_referer::is_inline_media_url(&target) {
         return StreamDecision::FallbackToBuffered;
     }
+    let mut player_hold = crate::download::begin_player_fetch(&target);
     let hls_unwrap = crate::source::active_hls_unwrap();
     let unwrap_active = hls_unwrap.is_some();
     if let Some((ctype, bytes)) = get_cached_segment(&target, hls_unwrap) {
@@ -5351,6 +5359,7 @@ pub(crate) async fn open_stream_segment(
                 }
                 seg.resource = resource;
                 seg.started = started;
+                seg.player_hold = player_hold.take();
                 return StreamDecision::Stream(*seg);
             }
             Ok(StreamOpenOutcome::FallbackToBuffered) => {
@@ -6251,6 +6260,7 @@ mod streaming_decrypt_tests {
             cache: None,
             resource: None,
             started: None,
+            player_hold: None,
         };
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: keep-alive\r\n\r\n"

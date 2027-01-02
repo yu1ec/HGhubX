@@ -71,6 +71,7 @@ export type DownloadProgress = {
   total: number;
   percent: number | null;
   episodes?: DownloadEpisodeProgress[] | null;
+  waitReason?: "rateLimit" | "playback" | null;
 };
 
 export type DownloadMergeDir = {

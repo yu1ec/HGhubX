@@ -6,7 +6,7 @@ import { tr, trDynamic } from "../../shared/i18n";
 import { Button } from "../../shared/ui/ios/controls";
 import { IClose } from "../../shared/ui/icons";
 import { useToast } from "../../shared/model/store";
-import { downloadTaskAnyForVideo, downloadTaskPercent, startDownloadTask, useDownloadTasks } from "./downloadTasks";
+import { downloadTaskAnyForVideo, downloadTaskPercent, downloadTaskWaitLabel, startDownloadTask, useDownloadTasks } from "./downloadTasks";
 
 function DownloadProgressBar({ percent, label }: { percent: number | null; label: string }) {
   return (
@@ -70,11 +70,14 @@ export function DownloadPanel({ videoId, title, episodes, onClose }: {
   const downloadedSelected = unmergedSelected.filter((ep) => byEp.get(ep)?.path);
   const progress = task?.progress ?? null;
   const percent = task ? downloadTaskPercent(task) : null;
+  const waitLabel = task ? downloadTaskWaitLabel(task) : null;
   const progressLabel = task?.queued ? tr("download.queued") : !task?.running
     ? (task?.kind === "download" ? tr("download.pausedEp", progress?.ep ?? task?.eps[0] ?? 0) : tr("download.paused"))
-    : progress?.phase === "merge" || task?.kind !== "download"
-      ? tr("download.merging")
-      : tr("download.downloadingEp", progress?.ep ?? task?.eps[0] ?? 0);
+    : waitLabel
+      ? waitLabel
+      : progress?.phase === "merge" || task?.kind !== "download"
+        ? tr("download.merging")
+        : tr("download.downloadingEp", progress?.ep ?? task?.eps[0] ?? 0);
 
   return (
     <div className="flex flex-col h-full min-h-0">

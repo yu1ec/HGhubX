@@ -906,7 +906,7 @@ fn build_pooled_client(
     explicit_proxy: Option<&str>,
 ) -> Result<Arc<PooledClient>, String> {
     let resolver = Arc::new(PinnedDnsResolver::new(key.proxy_active));
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .tls_backend_preconfigured(rustls_client_config()?)
         .user_agent(crate::net::UA)
         .timeout(Duration::from_secs(20))

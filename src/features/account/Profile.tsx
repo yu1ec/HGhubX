@@ -2246,7 +2246,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       {downloadsOpen && <DownloadsPage active={active} onClose={() => setDownloadsOpen(false)} />}
-      <div className="shrink-0 px-4" style={{ paddingTop: "calc(var(--sat, 0px) + 8px)" }}>
+      <div className="shrink-0" style={{ paddingTop: "calc(var(--sat, 0px) + 8px)" }}>
         <Button onClick={() => setDownloadsOpen(true)} className="ios-filter-pill min-h-[36px] px-3 text-[12px] pressable">
           {runningDownloadTasks ? tr("download.libraryTitleWithTasks", runningDownloadTasks) : tr("download.libraryTitle")}
         </Button>

@@ -29,16 +29,20 @@ function verifyAndroidSplashPatch() {
   try {
     mkdirSync(path.join(tmpRoot, "scripts"), { recursive: true });
     cpSync(splashScript, path.join(tmpRoot, "scripts", "patch-android-splash.mjs"));
+    mkdirSync(path.join(tmpRoot, "src-tauri"), { recursive: true });
+    cpSync(path.join(root, "src-tauri", "tauri.conf.json"), path.join(tmpRoot, "src-tauri", "tauri.conf.json"));
+    const bundleId = String(JSON.parse(readFileSync(path.join(tmpRoot, "src-tauri", "tauri.conf.json"), "utf8")).identifier ?? "com.hghubx.app");
+    const appSlug = bundleId.split(".")[1] ?? "hghubx";
     const androidHelperDir = path.join(tmpRoot, "src-tauri", "android");
     cpSync(path.join(root, "src-tauri", "android"), androidHelperDir, { recursive: true });
     const resValuesDir = path.join(tmpRoot, "src-tauri", "gen", "android", "app", "src", "main", "res", "values");
-    const javaDir = path.join(tmpRoot, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", "hghubx", "app");
+    const javaDir = path.join(tmpRoot, "src-tauri", "gen", "android", "app", "src", "main", "java", "com", appSlug, "app");
     mkdirSync(resValuesDir, { recursive: true });
     mkdirSync(javaDir, { recursive: true });
 
     writeFileSync(
       path.join(resValuesDir, "styles.xml"),
-      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <style name="Theme.hghubx">\n    <!-- Customize your theme here. -->\n  </style>\n</resources>\n`,
+      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <style name="Theme.${appSlug}">\n    <!-- Customize your theme here. -->\n  </style>\n</resources>\n`,
     );
     writeFileSync(path.join(resValuesDir, "colors.xml"), "<resources>\n</resources>\n");
     writeFileSync(
@@ -46,7 +50,7 @@ function verifyAndroidSplashPatch() {
       `<manifest><application><activity android:name=".MainActivity"></activity></application></manifest>\n`,
     );
 
-    const templateActivity = `package com.hghubx.app
+    const templateActivity = `package com.${appSlug}.app
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
 class MainActivity : TauriActivity() {

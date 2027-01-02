@@ -101,6 +101,7 @@ try {
         }
         if (command === "lan_session_stop" || command === "lan_update_local_snapshot" || command === "lan_connect_cancel" || command === "lan_respond_request" || command === "lan_disconnect") return null;
         if (command === "lan_send_handoff") return { ok: true, sourceInstalled: true };
+        if (command === "download_merge_dir") return { dir: "", custom: false };
         if (command === "cache_stats") return { usedBytes: 0, memoryBytes: 0, diskBytes: 0, limitBytes: 134217728, limitMb: 128, unlimited: false, imageCount: 0, segmentCount: 0, playlistCount: 0 };
         if (command === "cache_set_limit") return { usedBytes: 0, memoryBytes: 0, diskBytes: 0, limitBytes: args.limitMb === 0 ? 0 : (args.limitMb || 128) * 1024 * 1024, limitMb: args.limitMb ?? 128, unlimited: args.limitMb === 0, imageCount: 0, segmentCount: 0, playlistCount: 0 };
         if (command === "cache_clear") return { webCache: true, platform: "linux", freedBytes: 0, remainingBytes: 0 };
@@ -309,8 +310,8 @@ try {
     await page.route("**/*", route => {
       const target = new URL(route.request().url());
       if (target.origin === new URL(origin).origin) return route.continue();
-      // html-security.ts rewrites article <img> to the local media loopback (127.0.0.1:17650/img or hg.localhost/img).
-      const isLocalImgProxy = (target.origin === "http://127.0.0.1:17650" || target.hostname === "hg.localhost") && target.pathname === "/img";
+      // html-security.ts rewrites article <img> to the local media loopback (127.0.0.1:17650/img, hg.localhost/img, or hg://localhost/img).
+      const isLocalImgProxy = (target.origin === "http://127.0.0.1:17650" || target.hostname === "hg.localhost" || (target.protocol === "hg:" && target.hostname === "localhost")) && target.pathname === "/img";
       if (!isLocalImgProxy) report.external.push(route.request().url());
       return route.abort();
     });

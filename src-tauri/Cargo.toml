@@ -1,6 +1,6 @@
 [package]
 name = "pghugx"
-version = "3.10.4+pg.1"
+version = "3.10.4+pg.2"
 description = "PGhugX client"
 authors = ["PGhugX"]
 license = "PolyForm-Noncommercial-1.0.0"
